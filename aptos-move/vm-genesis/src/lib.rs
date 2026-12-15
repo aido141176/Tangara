@@ -121,7 +121,7 @@ pub struct GenesisConfiguration {
     pub chunky_dkg_config_override: Option<OnChainChunkyDKGConfig>,
     pub jwk_consensus_config_override: Option<OnChainJWKConsensusConfig>,
     pub initial_jwks: Vec<IssuerJWK>,
-    pub keyless_groth16_vk: Option<Groth16VerificationKey>,
+    pub keyless_groth16_vk: Groth16VerificationKey,
     /// Whether to create the `decryption` resources (including
     /// `PerBlockDecryptionKeyV2`) during genesis. Production genesis always
     /// does (`true`), so a fresh decryption-enabled chain emits
@@ -957,7 +957,7 @@ fn initialize_jwks_with_defaults(
     let cfg = genesis_config
         .jwk_consensus_config_override
         .clone()
-        .unwrap_or_else(OnChainJWKConsensusConfig::default_for_genesis);
+        .unwrap_or_else(OnChainJWKConsensusConfig::default_enabled);
     let providers = match cfg {
         OnChainJWKConsensusConfig::Off => vec![],
         OnChainJWKConsensusConfig::V1(v1) => v1
@@ -1046,7 +1046,7 @@ fn initialize_keyless_accounts(
     session: &mut SessionExt<impl AptosMoveResolver>,
     module_storage: &impl AptosModuleStorage,
     traversal_context: &mut TraversalContext,
-    vk: Option<Groth16VerificationKey>,
+    vk: Groth16VerificationKey,
 ) {
     let config = keyless::Configuration::new_for_devnet();
     exec_function(
@@ -1062,20 +1062,18 @@ fn initialize_keyless_accounts(
         ]),
     );
 
-    if let Some(vk_value) = vk {
-        exec_function(
-            session,
-            module_storage,
-            traversal_context,
-            KEYLESS_ACCOUNT_MODULE_NAME,
-            "update_groth16_verification_key",
-            vec![],
-            serialize_values(&vec![
-                MoveValue::Signer(CORE_CODE_ADDRESS),
-                vk_value.as_move_value(),
-            ]),
-        );
-    }
+    exec_function(
+        session,
+        module_storage,
+        traversal_context,
+        KEYLESS_ACCOUNT_MODULE_NAME,
+        "update_groth16_verification_key",
+        vec![],
+        serialize_values(&vec![
+            MoveValue::Signer(CORE_CODE_ADDRESS),
+            vk.as_move_value(),
+        ]),
+    );
 }
 
 /// Call `init_module` for `confidential_asset`: genesis publishes module bytes directly, bypassing
@@ -1534,9 +1532,9 @@ fn generate_test_genesis_impl(
             initial_features_override,
             randomness_config_override: None,
             chunky_dkg_config_override: None,
-            jwk_consensus_config_override: None,
+            jwk_consensus_config_override: Some(OnChainJWKConsensusConfig::default_for_genesis()),
             initial_jwks: vec![],
-            keyless_groth16_vk: None,
+            keyless_groth16_vk: Groth16VerificationKey::for_testing(),
             initialize_decryption_at_genesis: true,
         },
         &OnChainConsensusConfig::default_for_genesis(),
@@ -1588,9 +1586,9 @@ fn mainnet_genesis_config() -> GenesisConfiguration {
         initial_features_override: None,
         randomness_config_override: None,
         chunky_dkg_config_override: None,
-        jwk_consensus_config_override: None,
+        jwk_consensus_config_override: Some(OnChainJWKConsensusConfig::default_for_genesis()),
         initial_jwks: vec![],
-        keyless_groth16_vk: None,
+        keyless_groth16_vk: Groth16VerificationKey::for_testing(),
         initialize_decryption_at_genesis: true,
     }
 }

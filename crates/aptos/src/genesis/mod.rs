@@ -34,8 +34,10 @@ use aptos_genesis::{
 use aptos_logger::info;
 use aptos_types::{
     account_address::{AccountAddress, AccountAddressWithChecks},
+    keyless::Groth16VerificationKey,
     on_chain_config::{
-        mono_move_env_enabled, OnChainConsensusConfig, OnChainExecutionConfig, MONO_MOVE_ENV_VAR,
+        mono_move_env_enabled, OnChainConsensusConfig, OnChainExecutionConfig,
+        OnChainJWKConsensusConfig, MONO_MOVE_ENV_VAR,
     },
 };
 use aptos_vm_genesis::{default_gas_schedule, AccountBalance, EmployeePool};
@@ -147,6 +149,12 @@ impl CliCommand<Vec<PathBuf>> for GenerateGenesis {
 pub fn fetch_mainnet_genesis_info(git_options: GitOptions) -> CliTypedResult<MainnetGenesisInfo> {
     let client = git_options.get_client()?;
     let layout: Layout = client.get(Path::new(LAYOUT_FILE))?;
+
+    let keyless_groth16_vk = layout.keyless_groth16_vk_override.clone().ok_or_else(|| {
+        CliError::UnexpectedError(
+            "Layout must provide `keyless_groth16_vk_override` for mainnet genesis".to_string(),
+        )
+    })?;
 
     if layout.root_key.is_some() {
         return Err(CliError::UnexpectedError(
@@ -269,9 +277,14 @@ pub fn fetch_mainnet_genesis_info(git_options: GitOptions) -> CliTypedResult<Mai
             initial_features_override: None,
             randomness_config_override: None,
             chunky_dkg_config_override: None,
-            jwk_consensus_config_override: None,
-            initial_jwks: vec![],
-            keyless_groth16_vk: None,
+            jwk_consensus_config_override: Some(
+                layout
+                    .jwk_consensus_config_override
+                    .clone()
+                    .unwrap_or_else(OnChainJWKConsensusConfig::default_enabled),
+            ),
+            initial_jwks: layout.initial_jwks.clone(),
+            keyless_groth16_vk,
             initialize_decryption_at_genesis: true,
         },
     )?)
@@ -316,9 +329,17 @@ pub fn fetch_genesis_info(git_options: GitOptions) -> CliTypedResult<GenesisInfo
             initial_features_override: layout.initial_features_override.clone(),
             randomness_config_override: layout.randomness_config_override.clone(),
             chunky_dkg_config_override: layout.chunky_dkg_config_override.clone(),
-            jwk_consensus_config_override: layout.jwk_consensus_config_override.clone(),
+            jwk_consensus_config_override: Some(
+                layout
+                    .jwk_consensus_config_override
+                    .clone()
+                    .unwrap_or_else(OnChainJWKConsensusConfig::default_enabled),
+            ),
             initial_jwks: layout.initial_jwks.clone(),
-            keyless_groth16_vk: layout.keyless_groth16_vk_override.clone(),
+            keyless_groth16_vk: layout
+                .keyless_groth16_vk_override
+                .clone()
+                .unwrap_or_else(Groth16VerificationKey::for_testing),
             initialize_decryption_at_genesis: true,
         },
     )?)

@@ -12,6 +12,8 @@ use aptos_storage_interface::DbReaderWriter;
 use aptos_temppath::TempPath;
 use aptos_types::{
     chain_id::ChainId,
+    jwks::patch::IssuerJWK,
+    keyless::Groth16VerificationKey,
     on_chain_config::{
         Features, OnChainChunkyDKGConfig, OnChainJWKConsensusConfig, OnChainRandomnessConfig,
     },
@@ -67,8 +69,10 @@ pub struct MainnetGenesisInfo {
     randomness_config_override: Option<OnChainRandomnessConfig>,
     /// An optional chunky DKG config to replace `OnChainChunkyDKGConfig::default_for_genesis()`.
     chunky_dkg_config_override: Option<OnChainChunkyDKGConfig>,
-    /// An optional feature vec to replace `OnChainJWKConsensusConfig::default_for_genesis()`.
+    /// JWK provider configuration, defaulting to Google and Apple when not overridden.
     jwk_consensus_config_override: Option<OnChainJWKConsensusConfig>,
+    initial_jwks: Vec<IssuerJWK>,
+    keyless_groth16_vk: Groth16VerificationKey,
 }
 
 impl MainnetGenesisInfo {
@@ -80,6 +84,13 @@ impl MainnetGenesisInfo {
         framework: ReleaseBundle,
         genesis_config: &GenesisConfiguration,
     ) -> anyhow::Result<MainnetGenesisInfo> {
+        anyhow::ensure!(
+            !chain_id.is_mainnet()
+                || genesis_config.keyless_groth16_vk != Groth16VerificationKey::for_testing(),
+            "mainnet genesis must use an externally supplied Keyless verification key"
+        );
+        genesis_config.keyless_groth16_vk.validate()?;
+
         let employee_vesting_start = genesis_config
             .employee_vesting_start
             .expect("Employee vesting start time (in secs) needs to be provided");
@@ -111,7 +122,12 @@ impl MainnetGenesisInfo {
             initial_features_override: genesis_config.initial_features_override.clone(),
             randomness_config_override: genesis_config.randomness_config_override.clone(),
             chunky_dkg_config_override: genesis_config.chunky_dkg_config_override.clone(),
-            jwk_consensus_config_override: genesis_config.jwk_consensus_config_override.clone(),
+            jwk_consensus_config_override: genesis_config
+                .jwk_consensus_config_override
+                .clone()
+                .or_else(|| Some(OnChainJWKConsensusConfig::default_enabled())),
+            initial_jwks: genesis_config.initial_jwks.clone(),
+            keyless_groth16_vk: genesis_config.keyless_groth16_vk.clone(),
         })
     }
 
@@ -149,8 +165,8 @@ impl MainnetGenesisInfo {
                 randomness_config_override: self.randomness_config_override.clone(),
                 chunky_dkg_config_override: self.chunky_dkg_config_override.clone(),
                 jwk_consensus_config_override: self.jwk_consensus_config_override.clone(),
-                initial_jwks: vec![],
-                keyless_groth16_vk: None,
+                initial_jwks: self.initial_jwks.clone(),
+                keyless_groth16_vk: self.keyless_groth16_vk.clone(),
                 initialize_decryption_at_genesis: true,
             },
         )

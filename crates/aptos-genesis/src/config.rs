@@ -79,7 +79,7 @@ pub struct Layout {
     #[serde(default = "OnChainExecutionConfig::default_for_genesis")]
     pub on_chain_execution_config: OnChainExecutionConfig,
 
-    /// An optional JWK consensus config to use, instead of `default_for_genesis()`.
+    /// Optional JWK provider configuration; absent values default to Google and Apple.
     #[serde(default)]
     pub jwk_consensus_config_override: Option<OnChainJWKConsensusConfig>,
 
@@ -87,7 +87,8 @@ pub struct Layout {
     #[serde(default)]
     pub initial_jwks: Vec<IssuerJWK>,
 
-    /// Keyless Groth16 verification key to install in genesis.
+    /// Keyless Groth16 verification key to install in genesis. Mainnet layouts must set this;
+    /// non-mainnet layouts default to the standard testing key.
     #[serde(default)]
     pub keyless_groth16_vk_override: Option<Groth16VerificationKey>,
 
@@ -139,9 +140,9 @@ impl Default for Layout {
             employee_vesting_period_duration: Some(5 * 60), // 5 minutes
             on_chain_consensus_config: OnChainConsensusConfig::default(),
             on_chain_execution_config: OnChainExecutionConfig::default_for_genesis(),
-            jwk_consensus_config_override: None,
+            jwk_consensus_config_override: Some(OnChainJWKConsensusConfig::default_enabled()),
             initial_jwks: vec![],
-            keyless_groth16_vk_override: None,
+            keyless_groth16_vk_override: Some(Groth16VerificationKey::for_testing()),
             randomness_config_override: None,
             chunky_dkg_config_override: None,
             initial_features_override: None,

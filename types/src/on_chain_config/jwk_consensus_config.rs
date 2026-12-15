@@ -40,13 +40,21 @@ pub enum OnChainJWKConsensusConfig {
 }
 
 impl OnChainJWKConsensusConfig {
+    /// Default supported OIDC issuers for active genesis configurations.
     pub fn default_enabled() -> Self {
         Self::V1(ConfigV1 {
-            oidc_providers: vec![OIDCProvider {
-                name: "https://accounts.google.com".to_string(),
-                config_url: "https://accounts.google.com/.well-known/openid-configuration"
-                    .to_string(),
-            }],
+            oidc_providers: vec![
+                OIDCProvider {
+                    name: "https://accounts.google.com".to_string(),
+                    config_url: "https://accounts.google.com/.well-known/openid-configuration"
+                        .to_string(),
+                },
+                OIDCProvider {
+                    name: "https://appleid.apple.com".to_string(),
+                    config_url: "https://appleid.apple.com/.well-known/openid-configuration"
+                        .to_string(),
+                },
+            ],
         })
     }
 
@@ -59,8 +67,7 @@ impl OnChainJWKConsensusConfig {
     }
 
     pub fn default_for_genesis() -> Self {
-        // Here it is supposed to use `default_enabled()`.
-        // Using an empty list instead to avoid DDoSing the CI infra or the actual providers.
+        // Keep the generic test-genesis default empty to avoid CI repeatedly polling providers.
         Self::V1(ConfigV1 {
             oidc_providers: vec![],
         })
@@ -128,5 +135,28 @@ impl From<(Option<Features>, Option<SupportedOIDCProviders>)> for OnChainJWKCons
         } else {
             Self::Off
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_enabled_includes_google_and_apple() {
+        let config = OnChainJWKConsensusConfig::default_enabled();
+        let providers = config.oidc_providers_cloned();
+
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0].name, "https://accounts.google.com");
+        assert_eq!(
+            providers[0].config_url,
+            "https://accounts.google.com/.well-known/openid-configuration"
+        );
+        assert_eq!(providers[1].name, "https://appleid.apple.com");
+        assert_eq!(
+            providers[1].config_url,
+            "https://appleid.apple.com/.well-known/openid-configuration"
+        );
     }
 }

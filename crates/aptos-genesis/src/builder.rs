@@ -445,7 +445,7 @@ pub struct GenesisConfiguration {
     pub chunky_dkg_config_override: Option<OnChainChunkyDKGConfig>,
     pub jwk_consensus_config_override: Option<OnChainJWKConsensusConfig>,
     pub initial_jwks: Vec<IssuerJWK>,
-    pub keyless_groth16_vk: Option<Groth16VerificationKey>,
+    pub keyless_groth16_vk: Groth16VerificationKey,
     /// See `aptos_vm_genesis::GenesisConfiguration::initialize_decryption_at_genesis`.
     pub initialize_decryption_at_genesis: bool,
 }
@@ -669,9 +669,9 @@ impl Builder {
             initial_features_override: None,
             randomness_config_override: None,
             chunky_dkg_config_override: None,
-            jwk_consensus_config_override: None,
+            jwk_consensus_config_override: Some(OnChainJWKConsensusConfig::default_enabled()),
             initial_jwks: vec![],
-            keyless_groth16_vk: None,
+            keyless_groth16_vk: Groth16VerificationKey::for_testing(),
             initialize_decryption_at_genesis: true,
         };
         if let Some(init_genesis_config) = &self.init_genesis_config {

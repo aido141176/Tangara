@@ -80,7 +80,7 @@ pub struct GenesisInfo {
     pub chunky_dkg_config_override: Option<OnChainChunkyDKGConfig>,
     pub jwk_consensus_config_override: Option<OnChainJWKConsensusConfig>,
     pub initial_jwks: Vec<IssuerJWK>,
-    pub keyless_groth16_vk: Option<Groth16VerificationKey>,
+    pub keyless_groth16_vk: Groth16VerificationKey,
     /// See `aptos_vm_genesis::GenesisConfiguration::initialize_decryption_at_genesis`.
     pub initialize_decryption_at_genesis: bool,
 }
@@ -93,6 +93,13 @@ impl GenesisInfo {
         framework: ReleaseBundle,
         genesis_config: &GenesisConfiguration,
     ) -> anyhow::Result<GenesisInfo> {
+        anyhow::ensure!(
+            !chain_id.is_mainnet()
+                || genesis_config.keyless_groth16_vk != Groth16VerificationKey::for_testing(),
+            "mainnet genesis must use an externally supplied Keyless verification key"
+        );
+        genesis_config.keyless_groth16_vk.validate()?;
+
         let mut validators = Vec::new();
 
         for config in configs {

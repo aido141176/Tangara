@@ -78,9 +78,8 @@ pub(crate) fn bootstrap_with_genesis(db_dir: impl AsRef<Path>, init_features: Fe
                 issuer: get_sample_iss(),
                 jwk: JWK::RSA(get_sample_jwk()),
             }];
-            config.keyless_groth16_vk = Some(Groth16VerificationKey::from(
-                &TEST_GROTH16_SETUP.prepared_vk,
-            ));
+            config.keyless_groth16_vk =
+                Groth16VerificationKey::from(&TEST_GROTH16_SETUP.prepared_vk);
         })));
 
     let mut rocksdb_configs = RocksdbConfigs::default();

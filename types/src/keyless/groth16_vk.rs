@@ -30,6 +30,17 @@ pub struct Groth16VerificationKey {
     pub gamma_abc_g1: Vec<Vec<u8>>,
 }
 
+impl Groth16VerificationKey {
+    /// Returns the standard keyless test verification key. Use only for local and test networks.
+    pub fn for_testing() -> Self {
+        Self::from(&*super::VERIFICATION_KEY_FOR_TESTING)
+    }
+
+    pub fn validate(&self) -> Result<(), CryptoMaterialError> {
+        PreparedVerifyingKey::<Bn254>::try_from(self).map(|_| ())
+    }
+}
+
 impl AsMoveValue for Groth16VerificationKey {
     fn as_move_value(&self) -> MoveValue {
         MoveValue::Struct(MoveStruct::Runtime(vec![
@@ -131,6 +142,25 @@ impl PartialEq<PreparedVerifyingKey<Bn254>> for Groth16VerificationKey {
     fn eq(&self, other: &PreparedVerifyingKey<Bn254>) -> bool {
         let other_vk: Groth16VerificationKey = other.into();
         self == &other_vk
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn testing_key_is_well_formed() {
+        let vk = Groth16VerificationKey::for_testing();
+        assert_eq!(vk.gamma_abc_g1.len(), 2);
+        assert!(vk.validate().is_ok());
+    }
+
+    #[test]
+    fn malformed_key_is_rejected() {
+        let mut vk = Groth16VerificationKey::for_testing();
+        vk.gamma_abc_g1[0].pop();
+        assert!(vk.validate().is_err());
     }
 }
 

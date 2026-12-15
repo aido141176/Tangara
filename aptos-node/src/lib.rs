@@ -641,7 +641,7 @@ fn configure_keyless_with_vk(
     json: Value,
 ) -> anyhow::Result<()> {
     let vk = parse_groth16_vk_from_json(&json)?;
-    genesis_config.keyless_groth16_vk = Some(vk);
+    genesis_config.keyless_groth16_vk = vk;
     genesis_config.jwk_consensus_config_override =
         Some(OnChainJWKConsensusConfig::default_enabled());
     Ok(())
