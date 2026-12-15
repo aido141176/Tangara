@@ -28,7 +28,7 @@ module aptos_framework::stake {
     use aptos_std::big_ordered_map::{Self, BigOrderedMap};
     use aptos_std::table::Table;
     use aptos_framework::aggregator_v2::{Self, Aggregator};
-    use aptos_framework::aptos_coin::AptosCoin;
+    use aptos_framework::aptos_coin::{Self, AptosCoin};
     use aptos_framework::account;
     use aptos_framework::coin::{Self, Coin, MintCapability};
     use aptos_framework::event::{Self, EventHandle};
@@ -1334,26 +1334,26 @@ module aptos_framework::stake {
 
     /// Triggered during a reconfiguration. This function shouldn't abort.
     ///
-    /// 1. Distribute transaction fees and rewards to stake pools of active and pending inactive validators (requested
-    /// to leave but not yet removed).
+    /// 1. Distribute rewards to stake pools of active and pending inactive validators (requested to leave but not yet
+    /// removed).
     /// 2. Officially move pending active stake to active and move pending inactive stake to inactive.
     /// The staking pool's voting power in this new epoch will be updated to the total active stake.
     /// 3. Add pending active validators to the active set if they satisfy requirements so they can vote and remove
     /// pending inactive validators so they no longer can vote.
     /// 4. The validator's voting power in the validator set is updated to be the corresponding staking pool's voting
     /// power.
-    public(friend) fun on_new_epoch() acquires AptosCoinCapabilities, PendingTransactionFee, PrecomputedValidatorSet, StakePool, TransactionFeeConfig, ValidatorConfig, ValidatorPerformance, ValidatorSet {
+    public(friend) fun on_new_epoch() acquires AptosCoinCapabilities, PendingTransactionFee, PrecomputedValidatorSet, StakePool, ValidatorConfig, ValidatorPerformance, ValidatorSet {
         let validator_set = borrow_global_mut<ValidatorSet>(@aptos_framework);
         let config = staking_config::get();
         let validator_perf = borrow_global_mut<ValidatorPerformance>(@aptos_framework);
 
-        // Process pending stake and distribute transaction fees and rewards for each currently active validator.
+        // Process pending stake and distribute rewards for each currently active validator.
         validator_set.active_validators.for_each_ref(|validator| {
             let validator: &ValidatorInfo = validator;
             update_stake_pool(validator_perf, validator.addr, &config);
         });
 
-        // Process pending stake and distribute transaction fees and rewards for each currently pending_inactive validator
+        // Process pending stake and distribute rewards for each currently pending_inactive validator
         // (requested to leave but not removed yet).
         validator_set.pending_inactive.for_each_ref(|validator| {
             let validator: &ValidatorInfo = validator;
@@ -1859,41 +1859,18 @@ module aptos_framework::stake {
         validator_perf: &ValidatorPerformance,
         pool_address: address,
         staking_config: &StakingConfig
-    ) acquires AptosCoinCapabilities, PendingTransactionFee, StakePool, TransactionFeeConfig, ValidatorConfig {
+    ) acquires AptosCoinCapabilities, PendingTransactionFee, StakePool, ValidatorConfig {
         let stake_pool = borrow_global_mut<StakePool>(pool_address);
         let validator_config = borrow_global<ValidatorConfig>(pool_address);
         let validator_index = validator_config.validator_index;
         let cur_validator_perf = validator_perf.validators.borrow(validator_index);
         let num_successful_proposals = cur_validator_perf.successful_proposals;
 
-        let fee_pending_inactive = 0;
-        let fee_active = 0;
-        let fee_limit =
-            if (exists<TransactionFeeConfig>(@aptos_framework)) {
-                let TransactionFeeConfig::V0 { max_fee_octa_allowed_per_epoch_per_pool } =
-                    borrow_global<TransactionFeeConfig>(@aptos_framework);
-                *max_fee_octa_allowed_per_epoch_per_pool
-            } else {
-                MAX_U64 as u64
-            };
-
         if (exists<PendingTransactionFee>(@aptos_framework)) {
             let pending_fee_by_validator =
                 &mut borrow_global_mut<PendingTransactionFee>(@aptos_framework).pending_fee_by_validator;
             if (pending_fee_by_validator.contains(&validator_index)) {
-                let fee_octa = pending_fee_by_validator.remove(&validator_index).read();
-                if (fee_octa > fee_limit) {
-                    fee_octa = fee_limit;
-                };
-                let stake_active = (coin::value(&stake_pool.active) as u128);
-                let stake_pending_inactive =
-                    (coin::value(&stake_pool.pending_inactive) as u128);
-                fee_pending_inactive =
-                    (
-                        ((fee_octa as u128) * stake_pending_inactive
-                            / (stake_active + stake_pending_inactive)) as u64
-                    );
-                fee_active = fee_octa - fee_pending_inactive;
+                let _discarded_fee_octa = pending_fee_by_validator.remove(&validator_index).read();
             }
         };
 
@@ -1926,24 +1903,6 @@ module aptos_framework::stake {
             );
         spec {
             assume rewards_active + rewards_pending_inactive <= MAX_U64;
-        };
-
-        if (std::features::is_distribute_transaction_fee_enabled()) {
-            let mint_cap =
-                &borrow_global<AptosCoinCapabilities>(@aptos_framework).mint_cap;
-            if (fee_active > 0) {
-                coin::merge(&mut stake_pool.active, coin::mint(fee_active, mint_cap));
-            };
-            if (fee_pending_inactive > 0) {
-                coin::merge(
-                    &mut stake_pool.pending_inactive,
-                    coin::mint(fee_pending_inactive, mint_cap)
-                );
-            };
-            let fee_amount = fee_active + fee_pending_inactive;
-            if (fee_amount > 0) {
-                event::emit(DistributeTransactionFee { pool_address, fee_amount });
-            };
         };
 
         let rewards_amount = rewards_active + rewards_pending_inactive;
@@ -2022,8 +1981,10 @@ module aptos_framework::stake {
         if (rewards_amount > 0) {
             let mint_cap =
                 &borrow_global<AptosCoinCapabilities>(@aptos_framework).mint_cap;
-            let rewards = coin::mint(rewards_amount, mint_cap);
+            let (rewards, rewards_minted) =
+                aptos_coin::mint_up_to_cap(rewards_amount, mint_cap);
             coin::merge(stake, rewards);
+            rewards_amount = rewards_minted;
         };
         rewards_amount
     }
@@ -2141,8 +2102,6 @@ module aptos_framework::stake {
         );
     }
 
-    #[test_only]
-    use aptos_framework::aptos_coin;
     use aptos_std::bls12381::proof_of_possession_from_bytes;
     use aptos_framework::reconfiguration_state;
     use aptos_framework::validator_consensus_info;
@@ -2249,7 +2208,7 @@ module aptos_framework::stake {
     #[test_only]
     public fun mint_coins(amount: u64): Coin<AptosCoin> acquires AptosCoinCapabilities {
         let mint_cap = &borrow_global<AptosCoinCapabilities>(@aptos_framework).mint_cap;
-        coin::mint(amount, mint_cap)
+        aptos_coin::mint_with_cap(amount, mint_cap)
     }
 
     #[test_only]
@@ -3806,18 +3765,7 @@ module aptos_framework::stake {
             );
             end_epoch();
 
-            assert!(
-                event::was_event_emitted(
-                    &DistributeTransactionFee { pool_address: address_0, fee_amount: 11 }
-                ),
-                0
-            );
-            assert!(
-                event::was_event_emitted(
-                    &DistributeTransactionFee { pool_address: address_1, fee_amount: 222 }
-                ),
-                0
-            );
+            assert!(event::emitted_events<DistributeTransactionFee>().is_empty(), 0);
         };
 
         let fee_table =
@@ -3827,13 +3775,13 @@ module aptos_framework::stake {
         assert!(!fee_table.contains(&1), 0);
 
         assert!(
-            event::emitted_events<DistributeTransactionFee>().length() == 2,
+            event::emitted_events<DistributeTransactionFee>().is_empty(),
             0
         );
         // No more event is emitted at this epoch ending.
         end_epoch();
         assert!(
-            event::emitted_events<DistributeTransactionFee>().length() == 2,
+            event::emitted_events<DistributeTransactionFee>().is_empty(),
             0
         );
     }
@@ -3888,7 +3836,7 @@ module aptos_framework::stake {
     #[test(
         vm = @0x0, aptos_framework = @0x1, validator_0 = @0x123, validator_1 = @0x234
     )]
-    public entry fun test_transaction_fee_limit(
+    public entry fun test_transaction_fee_not_distributed_with_limit(
         vm: &signer,
         aptos_framework: &signer,
         validator_0: &signer,
@@ -3947,18 +3895,7 @@ module aptos_framework::stake {
             set_transaction_fee_config(aptos_framework, config);
             end_epoch();
 
-            assert!(
-                event::was_event_emitted(
-                    &DistributeTransactionFee { pool_address: address_0, fee_amount: 11 }
-                ),
-                0
-            );
-            assert!(
-                event::was_event_emitted(
-                    &DistributeTransactionFee { pool_address: address_1, fee_amount: 20 }
-                ),
-                0
-            );
+            assert!(event::emitted_events<DistributeTransactionFee>().is_empty(), 0);
         };
 
         // Make sure we can set the config multiple times.

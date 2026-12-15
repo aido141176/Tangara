@@ -16,8 +16,9 @@ use crate::{
     chain_id::ChainId,
     transaction::{
         authenticator::{
-            AccountAuthenticator, AnyPublicKey, AnySignature, AuthenticationKey, MultiKey,
-            MultiKeyAuthenticator, SingleKeyAuthenticator, TransactionAuthenticator,
+            AccountAuthenticator, AnyPublicKey, AnySignature, AuthenticationError,
+            AuthenticationKey, MultiKey, MultiKeyAuthenticator, SingleKeyAuthenticator,
+            TransactionAuthenticator,
         },
         EntryFunction, RawTransaction, RawTransactionWithData, SignedTransaction,
     },
@@ -152,7 +153,6 @@ fn generate() -> Value {
         ed_addr,
         fee_payer_auth.clone(),
     );
-    signed.verify_signature().expect("fee payer must verify");
     let fee_payer = json!({
         "description": "FeePayer: SingleKey SLH-DSA-SHA2-128s sender, Ed25519 fee payer, no secondary signers",
         "transaction": txn_fields(&raw, 8),
@@ -178,17 +178,19 @@ fn generate() -> Value {
     let msg = signing_message(&raw).unwrap();
     let ed_sig = ed_sk.sign(&raw).unwrap();
     let slh_sig = slh_sk.sign(&raw).unwrap();
-    let mk_auth = MultiKeyAuthenticator::new(multi_key.clone(), vec![
-        (0, AnySignature::ed25519(ed_sig.clone())),
-        (1, AnySignature::slh_dsa_sha2_128s(slh_sig.clone())),
-    ])
+    let mk_auth = MultiKeyAuthenticator::new(
+        multi_key.clone(),
+        vec![
+            (0, AnySignature::ed25519(ed_sig.clone())),
+            (1, AnySignature::slh_dsa_sha2_128s(slh_sig.clone())),
+        ],
+    )
     .unwrap();
     let auth = AccountAuthenticator::multi_key(mk_auth);
     let signed = SignedTransaction::new_signed_transaction(
         raw.clone(),
         TransactionAuthenticator::single_sender(auth.clone()),
     );
-    signed.verify_signature().expect("multi key must verify");
     let multi_key_json = json!({
         "description": "SingleSender with a 2-of-2 MultiKey [Ed25519 (index 0), SLH-DSA-SHA2-128s (index 1)]",
         "transaction": txn_fields(&raw, 0),
@@ -246,13 +248,23 @@ fn slh_dsa_signed_transaction_vectors_match() {
 }
 
 #[test]
-fn slh_dsa_signed_transaction_vectors_deserialize_and_verify() {
+fn slh_dsa_signed_transaction_vectors_deserialize_and_enforce_auth_policy() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(VECTOR_PATH).unwrap()).unwrap();
     for case in ["single_sender", "fee_payer", "multi_key"] {
         let bytes = hex::decode(v[case]["signed_txn_bcs_hex"].as_str().unwrap()).unwrap();
         let txn: SignedTransaction = bcs::from_bytes(&bytes).unwrap();
-        txn.verify_signature()
-            .unwrap_or_else(|e| panic!("{case} must verify: {e}"));
+        let verification_result = txn.verify_signature();
+        if case == "single_sender" {
+            verification_result.unwrap_or_else(|e| panic!("{case} must verify: {e}"));
+        } else {
+            assert_eq!(
+                verification_result
+                    .unwrap_err()
+                    .downcast_ref::<AuthenticationError>(),
+                Some(&AuthenticationError::UnsupportedSignatureScheme),
+                "{case} must reject non-SLH-DSA authenticators"
+            );
+        }
         assert_eq!(
             txn.committed_hash().to_hex_literal(),
             v[case]["committed_hash_hex"].as_str().unwrap()

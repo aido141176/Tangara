@@ -1,11 +1,9 @@
 spec aptos_framework::transaction_fee {
     /// <high-level-req>
     /// No.: 1
-    /// Requirement: Given the blockchain is in an operating state, it guarantees that the Aptos framework signer may burn
-    /// Aptos coins.
+    /// Requirement: Collected transaction gas fees are burned from the payer's APT primary store.
     /// Criticality: Critical
-    /// Implementation: The AptosCoinCapabilities structure is defined in this module and it stores burn capability to
-    /// burn the gas fees.
+    /// Implementation: The AptosFABurnCapabilities structure stores the burn reference used by burn_fee.
     /// Enforcement: Formally Verified via [high-level-req-1](module).
     ///
     /// No.: 2
@@ -127,6 +125,13 @@ spec aptos_framework::transaction_fee {
         use aptos_framework::aptos_account;
         account: address;
         refund: u64;
+        let coin_addr = type_info::type_of<AptosCoin>().account_address;
+        aborts_if !exists<coin::CoinInfo<AptosCoin>>(coin_addr);
+        let tracked_supply = global<coin::CoinInfo<AptosCoin>>(coin_addr).supply;
+        aborts_if option::is_none(tracked_supply);
+        aborts_if option::is_some(tracked_supply)
+            && coin::spec_total_supply<AptosCoin>(type_info::type_of<AptosCoin>())
+                + (refund as u128) > 100_000_000_000_000_000;
         let refund_fa_path = features::spec_is_enabled(features::GAS_REFUND_FA_MINT)
             && exists<AptosFAMintCapabilities>(@aptos_framework);
         include refund_fa_path ==> aptos_account::MintToAptStoreAbortsIf {

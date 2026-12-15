@@ -13,6 +13,7 @@
 ///     module and function names, and rejects names over the identifier size limit
 ///   - New `reflect.resolve_not_found` parameter: `reflect::resolve` charges it when the module
 ///     or function does not exist
+///   - New `slh_dsa.verify.*` native gas parameters for Move-level SLH-DSA verification
 /// - V56 (`RELEASE_V1_50_2_SLH_DSA`):
 ///   - Charge the new `txn.slh_dsa_sha2_128s.surcharge` parameter outside the execution limit
 /// - V55 (`RELEASE_V1_50`):

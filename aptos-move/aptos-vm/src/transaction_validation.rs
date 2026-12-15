@@ -91,6 +91,93 @@ pub struct TransactionValidation {
     pub unified_epilogue_v2_name: Identifier,
 }
 
+/// Run the payload-aware part of AgentAccount validation. Agent transactions are
+/// restricted to direct APT transfer entry functions so the amount can be
+/// determined before executing the payload.
+pub(crate) fn run_agent_prologue(
+    session: &mut SessionExt<impl AptosMoveResolver>,
+    module_storage: &impl ModuleStorage,
+    txn_data: &TransactionMetadata,
+    executable: &TransactionExecutableRef,
+    traversal_context: &mut TraversalContext,
+    log_context: &AdapterLogSchema,
+) -> Result<(), VMStatus> {
+    let transfer = agent_transfer_details(executable);
+    let (is_supported_transfer, target_module_address, transfer_amount) =
+        if let Some((module_address, amount)) = transfer {
+            (true, module_address, amount)
+        } else {
+            (false, AccountAddress::ZERO, 0)
+        };
+
+    let mut signers = vec![txn_data.sender()];
+    for secondary_signer in txn_data.secondary_signers() {
+        if !signers.contains(&secondary_signer) {
+            signers.push(secondary_signer);
+        }
+    }
+    if let Some(fee_payer) = txn_data.fee_payer() {
+        if !signers.contains(&fee_payer) {
+            signers.push(fee_payer);
+        }
+    }
+
+    let args = vec![
+        MoveValue::vector_address(signers),
+        MoveValue::Bool(is_supported_transfer),
+        MoveValue::Address(target_module_address),
+        MoveValue::U64(transfer_amount),
+        MoveValue::U64(txn_data.gas_unit_price().into()),
+        MoveValue::U64(txn_data.max_gas_amount().into()),
+    ];
+    session
+        .execute_function_bypass_visibility(
+            &transaction_validation_module_id(),
+            &Identifier::new("agent_account_prologue").unwrap(),
+            vec![],
+            serialize_values(&args),
+            &mut UnmeteredGasMeter,
+            traversal_context,
+            module_storage,
+        )
+        .map(|_return_vals| ())
+        .map_err(expect_no_verification_errors)
+        .or_else(|err| convert_prologue_error(err, log_context))
+}
+
+fn agent_transfer_details(executable: &TransactionExecutableRef) -> Option<(AccountAddress, u64)> {
+    let TransactionExecutableRef::EntryFunction(entry_function) = executable else {
+        return None;
+    };
+    let module = entry_function.module();
+    if module.address() != &AccountAddress::ONE {
+        return None;
+    }
+
+    let args = entry_function.args();
+    let is_aptos_account_transfer = module.name().as_str() == "aptos_account"
+        && entry_function.function().as_str() == "transfer"
+        && entry_function.ty_args().is_empty()
+        && args.len() == 2;
+    if is_aptos_account_transfer {
+        return Some((*module.address(), bcs::from_bytes::<u64>(&args[1]).ok()?));
+    }
+
+    let is_primary_store_transfer = module.name().as_str() == "primary_fungible_store"
+        && entry_function.function().as_str() == "transfer"
+        && entry_function.ty_args().len() == 1
+        && args.len() == 3;
+    if is_primary_store_transfer {
+        let metadata_address = bcs::from_bytes::<AccountAddress>(&args[0]).ok()?;
+        if metadata_address != AccountAddress::from_hex_literal("0xa").ok()? {
+            return None;
+        }
+        return Some((*module.address(), bcs::from_bytes::<u64>(&args[2]).ok()?));
+    }
+
+    None
+}
+
 impl TransactionValidation {
     pub fn module_id(&self) -> ModuleId {
         ModuleId::new(self.module_addr, self.module_name.clone())
@@ -720,4 +807,77 @@ pub(crate) fn run_failure_epilogue(
             log_context,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aptos_types::transaction::{EntryFunction, Script};
+    use move_core_types::language_storage::TypeTag;
+
+    #[test]
+    fn agent_payload_accepts_direct_apt_transfer() {
+        let entry_function = EntryFunction::new(
+            ModuleId::new(
+                AccountAddress::ONE,
+                Identifier::new("aptos_account").unwrap(),
+            ),
+            Identifier::new("transfer").unwrap(),
+            vec![],
+            vec![
+                bcs::to_bytes(&AccountAddress::from_hex_literal("0x123").unwrap()).unwrap(),
+                bcs::to_bytes(&42u64).unwrap(),
+            ],
+        );
+
+        assert_eq!(
+            agent_transfer_details(&TransactionExecutableRef::EntryFunction(&entry_function)),
+            Some((AccountAddress::ONE, 42)),
+        );
+    }
+
+    #[test]
+    fn agent_payload_accepts_direct_apt_fungible_store_transfer() {
+        let entry_function = EntryFunction::new(
+            ModuleId::new(
+                AccountAddress::ONE,
+                Identifier::new("primary_fungible_store").unwrap(),
+            ),
+            Identifier::new("transfer").unwrap(),
+            vec![TypeTag::Bool],
+            vec![
+                bcs::to_bytes(&AccountAddress::from_hex_literal("0xa").unwrap()).unwrap(),
+                bcs::to_bytes(&AccountAddress::from_hex_literal("0x123").unwrap()).unwrap(),
+                bcs::to_bytes(&42u64).unwrap(),
+            ],
+        );
+
+        assert_eq!(
+            agent_transfer_details(&TransactionExecutableRef::EntryFunction(&entry_function)),
+            Some((AccountAddress::ONE, 42)),
+        );
+    }
+
+    #[test]
+    fn agent_payload_rejects_non_transfer_and_scripts() {
+        let entry_function = EntryFunction::new(
+            ModuleId::new(
+                AccountAddress::ONE,
+                Identifier::new("aptos_account").unwrap(),
+            ),
+            Identifier::new("create_account").unwrap(),
+            vec![],
+            vec![],
+        );
+        assert_eq!(
+            agent_transfer_details(&TransactionExecutableRef::EntryFunction(&entry_function)),
+            None,
+        );
+
+        let script = Script::new(vec![], vec![], vec![]);
+        assert_eq!(
+            agent_transfer_details(&TransactionExecutableRef::Script(&script)),
+            None,
+        );
+    }
 }

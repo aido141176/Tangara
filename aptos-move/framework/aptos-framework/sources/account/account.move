@@ -12,10 +12,14 @@ module aptos_framework::account {
     use aptos_framework::guid;
     use aptos_framework::system_addresses;
     use aptos_framework::transaction_context;
+    #[test_only]
     use aptos_std::ed25519;
     use aptos_std::from_bcs;
+    #[test_only]
     use aptos_std::multi_ed25519;
+    use aptos_std::slh_dsa_sha2_128s;
     use aptos_std::single_key;
+    #[test_only]
     use aptos_std::multi_key;
     use aptos_std::table::{Self, Table};
     use aptos_std::type_info::{Self, TypeInfo};
@@ -199,7 +203,7 @@ module aptos_framework::account {
     const EINVALID_ACCEPT_ROTATION_CAPABILITY: u64 = 10;
     /// Address to create is not a valid reserved address for Aptos framework
     const ENO_VALID_FRAMEWORK_RESERVED_ADDRESS: u64 = 11;
-    /// Specified scheme required to proceed with the smart contract operation - can only be ED25519_SCHEME(0) OR MULTI_ED25519_SCHEME(1)
+    /// Specified scheme required for an authentication proof is not SLH-DSA SingleKey.
     const EINVALID_SCHEME: u64 = 12;
     /// Abort the transaction if the expected originating address is different from the originating address on-chain
     const EINVALID_ORIGINATING_ADDRESS: u64 = 13;
@@ -221,7 +225,7 @@ module aptos_framework::account {
     const ENEW_AUTH_KEY_ALREADY_MAPPED: u64 = 21;
     /// The current authentication key and the new authentication key are the same
     const ENEW_AUTH_KEY_SAME_AS_CURRENT: u64 = 22;
-    /// Specified scheme is not recognized. Should be ED25519_SCHEME(0), MULTI_ED25519_SCHEME(1), SINGLE_KEY_SCHEME(2), or MULTI_KEY_SCHEME(3).
+    /// Specified scheme is not recognized.
     const EUNRECOGNIZED_SCHEME: u64 = 24;
     /// The provided public key is not a single Keyless public key
     const ENOT_A_KEYLESS_PUBLIC_KEY: u64 = 25;
@@ -464,15 +468,9 @@ module aptos_framework::account {
         account_resource.authentication_key = new_auth_key;
     }
 
-    /// Private entry function for key rotation that allows the signer to update their authentication key.
-    /// Note that this does not update the `OriginatingAddress` table because the `new_auth_key` is not "verified": it
-    /// does not come with a proof-of-knowledge of the underlying SK. Nonetheless, we need this functionality due to
-    /// the introduction of non-standard key algorithms, such as passkeys, which cannot produce proofs-of-knowledge in
-    /// the format expected in `rotate_authentication_key`.
-    ///
-    /// If you'd like to followup with updating the `OriginatingAddress` table, you can call
-    /// `set_originating_address()`.
-    entry fun rotate_authentication_key_call(account: &signer, new_auth_key: vector<u8>) acquires Account {
+    /// Internal helper. Callers must validate the public key before deriving and setting its
+    /// authentication key.
+    fun rotate_authentication_key_call(account: &signer, new_auth_key: vector<u8>) acquires Account {
         rotate_authentication_key_internal(account, new_auth_key);
     }
 
@@ -484,20 +482,13 @@ module aptos_framework::account {
         let addr = signer::address_of(account);
         let account_resource = &Account[addr];
         let old_auth_key = account_resource.authentication_key;
-        let new_auth_key;
-        if (scheme == ED25519_SCHEME) {
-            let from_pk = ed25519::new_unvalidated_public_key_from_bytes(new_public_key_bytes);
-            new_auth_key = ed25519::unvalidated_public_key_to_authentication_key(&from_pk);
-        } else if (scheme == MULTI_ED25519_SCHEME) {
-            let from_pk = multi_ed25519::new_unvalidated_public_key_from_bytes(new_public_key_bytes);
-            new_auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&from_pk);
-        } else if (scheme == SINGLE_KEY_SCHEME) {
-            new_auth_key = single_key::new_public_key_from_bytes(new_public_key_bytes).to_authentication_key();
-        } else if (scheme == MULTI_KEY_SCHEME) {
-            new_auth_key = multi_key::new_public_key_from_bytes(new_public_key_bytes).to_authentication_key();
-        } else {
-            abort error::invalid_argument(EUNRECOGNIZED_SCHEME)
-        };
+        assert!(scheme == SINGLE_KEY_SCHEME, error::invalid_argument(EINVALID_SCHEME));
+        let new_public_key = single_key::new_public_key_from_bytes(new_public_key_bytes);
+        assert!(
+            single_key::is_slh_dsa_sha2_128s_public_key(&new_public_key),
+            error::invalid_argument(EINVALID_SCHEME)
+        );
+        let new_auth_key = new_public_key.to_authentication_key();
         rotate_authentication_key_call(account, new_auth_key);
         event::emit(KeyRotationToPublicKey {
             account: addr,
@@ -510,84 +501,15 @@ module aptos_framework::account {
         });
     }
 
-    /// Upserts an Ed25519 backup key to an account that has a keyless public key as its original public key by converting the account's authentication key
-    /// to a multi-key of the original keyless public key and the new backup key that requires 1 signature from either key to authenticate.
-    /// This function takes the account's original keyless public key and a Ed25519 backup public key and rotates the account's authentication key to a multi-key of
-    /// the original keyless public key and the new backup key that requires 1 signature from either key to authenticate.
-    ///
-    /// Note: This function emits a `KeyRotationToMultiPublicKey` event marking both keys as verified since the keyless public key
-    /// is the original public key of the account and the new backup key has been validated via verifying the challenge signed by the new backup key.
-    ///
-    /// # Arguments
-    /// * `account` - The signer representing the keyless account
-    /// * `keyless_public_key` - The original keyless public key of the account (wrapped in an AnyPublicKey)
-    /// * `backup_public_key` - The Ed25519 public key to add as a backup
-    /// * `backup_key_proof` - A signature from the backup key proving ownership
-    ///
-    /// # Aborts
-    /// * If the any of inputs deserialize incorrectly
-    /// * If the provided public key is not a keyless public key
-    /// * If the keyless public key is not the original public key of the account
-    /// * If the backup key proof signature is invalid
-    ///
-    /// # Events
-    /// * Emits a `KeyRotationToMultiPublicKey` event with the new multi-key configuration
-    entry fun upsert_ed25519_backup_key_on_keyless_account(account: &signer, keyless_public_key: vector<u8>, backup_public_key: vector<u8>, backup_key_proof: vector<u8>) acquires Account {
-        // The backup key proof is replay-protected by the account's sequence number.
-        assert_seq_num_proof_replay_protected();
-        // Check that the provided public key is a keyless public key
-        let keyless_single_key = single_key::new_public_key_from_bytes(keyless_public_key);
-        assert!(single_key::is_keyless_or_federated_keyless_public_key(&keyless_single_key), error::invalid_argument(ENOT_A_KEYLESS_PUBLIC_KEY));
-
-        let addr = signer::address_of(account);
-        let account_resource = &mut Account[addr];
-        let old_auth_key = account_resource.authentication_key;
-
-        // Check that the provided public key is original public key of the account by comparing
-        // its authentication key to the account address.
-        assert!(
-            bcs::to_bytes(&addr) == keyless_single_key.to_authentication_key(),
-            error::invalid_argument(ENOT_THE_ORIGINAL_PUBLIC_KEY)
-        );
-
-        let curr_auth_key_as_address = from_bcs::to_address(old_auth_key);
-        let challenge = RotationProofChallenge {
-            sequence_number: account_resource.sequence_number,
-            originator: addr,
-            current_auth_key: curr_auth_key_as_address,
-            new_public_key: backup_public_key,
-        };
-
-        // Assert the challenges signed by the provided backup key is valid
-        assert_valid_rotation_proof_signature_and_get_auth_key(
-            ED25519_SCHEME,
-            backup_public_key,
-            backup_key_proof,
-            &challenge
-        );
-
-        // Get the backup key as a single key
-        let backup_key_ed25519 = ed25519::new_unvalidated_public_key_from_bytes(backup_public_key);
-        let backup_key_as_single_key = single_key::from_ed25519_public_key_unvalidated(backup_key_ed25519);
-
-        let new_public_key = multi_key::new_multi_key_from_single_keys(vector[keyless_single_key, backup_key_as_single_key], 1);
-        let new_auth_key = new_public_key.to_authentication_key();
-
-        // Rotate the authentication key to the new multi key public key
-        rotate_authentication_key_call(account, new_auth_key);
-
-        event::emit(KeyRotationToPublicKey {
-            account: addr,
-            // This marks that both the keyless public key and the new backup key are verified
-            // The keyless public key is the original public key of the account and the new backup key
-            // has been validated via verifying the challenge signed by the new backup key.
-            // Represents the bitmap 0b11000000000000000000000000000000
-            verified_public_key_bit_map: vector[0xC0, 0x00, 0x00, 0x00],
-            public_key_scheme: MULTI_KEY_SCHEME,
-            public_key: bcs::to_bytes(&new_public_key),
-            old_auth_key,
-            new_auth_key,
-        });
+    /// Legacy keyless backup rotation is disabled because it produces an authenticator that is
+    /// outside the SLH-DSA-only account policy.
+    entry fun upsert_ed25519_backup_key_on_keyless_account(
+        _account: &signer,
+        _keyless_public_key: vector<u8>,
+        _backup_public_key: vector<u8>,
+        _backup_key_proof: vector<u8>,
+    ) {
+        abort error::invalid_argument(EINVALID_SCHEME)
     }
 
     /// Atomically performs an `upsert_ed25519_backup_key_on_keyless_account` and stores `dk_ciphertext` in the
@@ -599,14 +521,13 @@ module aptos_framework::account {
     /// Wallets using this function must be careful to only call this using a `dk_ciphertext` produced from its own
     /// keyless Ed25519 backup key flow under the user-controlled `backup_public_key`.
     entry fun upsert_ed25519_backup_key_and_encrypt_dk(
-        account: &signer,
-        keyless_public_key: vector<u8>,
-        backup_public_key: vector<u8>,
-        backup_key_proof: vector<u8>,
-        dk_ciphertext: vector<u8>
-    ) acquires Account, EncryptedDK {
-        upsert_ed25519_backup_key_on_keyless_account(account, keyless_public_key, backup_public_key, backup_key_proof);
-        upsert_encrypted_dk(account, dk_ciphertext);
+        _account: &signer,
+        _keyless_public_key: vector<u8>,
+        _backup_public_key: vector<u8>,
+        _backup_key_proof: vector<u8>,
+        _dk_ciphertext: vector<u8>
+    ) {
+        abort error::invalid_argument(EINVALID_SCHEME)
     }
 
     /// Upserts the opaque per-account `EncryptedDK` for `account`. Friend-only so that the policy of who can
@@ -642,7 +563,7 @@ module aptos_framework::account {
         exists<EncryptedDK>(addr)
     }
 
-    /// Generic authentication key rotation function that allows the user to rotate their authentication key from any scheme to any scheme.
+    /// Rotates an account from one SLH-DSA SingleKey to another after proving ownership of both keys.
     /// To authorize the rotation, we need two signatures:
     /// - the first signature `cap_rotate_key` refers to the signature by the account owner's current key on a valid `RotationProofChallenge`,
     /// demonstrating that the user intends to and has the capability to rotate the authentication key of this account;
@@ -651,7 +572,7 @@ module aptos_framework::account {
     /// `OriginatingAddress` map with the new address mapping `<new_address, originating_address>`.
     /// To verify these two signatures, we need their corresponding public key and public key scheme: we use `from_scheme` and `from_public_key_bytes`
     /// to verify `cap_rotate_key`, and `to_scheme` and `to_public_key_bytes` to verify `cap_update_table`.
-    /// A scheme of 0 refers to an Ed25519 key and a scheme of 1 refers to Multi-Ed25519 keys.
+    /// Both schemes must be SINGLE_KEY_SCHEME and both public keys must wrap SLH-DSA-SHA2-128s.
     /// `originating address` refers to an account's original/first address.
     ///
     /// Here is an example attack if we don't ask for the second signature `cap_update_table`:
@@ -685,24 +606,20 @@ module aptos_framework::account {
         ensure_resource_exists(addr);
         let account_resource = &mut Account[addr];
         let old_auth_key = account_resource.authentication_key;
-        // Verify the given `from_public_key_bytes` matches this account's current authentication key.
-        if (from_scheme == ED25519_SCHEME) {
-            let from_pk = ed25519::new_unvalidated_public_key_from_bytes(from_public_key_bytes);
-            let from_auth_key = ed25519::unvalidated_public_key_to_authentication_key(&from_pk);
-            assert!(
-                account_resource.authentication_key == from_auth_key,
-                error::unauthenticated(EWRONG_CURRENT_PUBLIC_KEY)
-            );
-        } else if (from_scheme == MULTI_ED25519_SCHEME) {
-            let from_pk = multi_ed25519::new_unvalidated_public_key_from_bytes(from_public_key_bytes);
-            let from_auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&from_pk);
-            assert!(
-                account_resource.authentication_key == from_auth_key,
-                error::unauthenticated(EWRONG_CURRENT_PUBLIC_KEY)
-            );
-        } else {
-            abort error::invalid_argument(EINVALID_SCHEME)
-        };
+        assert!(
+            from_scheme == SINGLE_KEY_SCHEME && to_scheme == SINGLE_KEY_SCHEME,
+            error::invalid_argument(EINVALID_SCHEME)
+        );
+        let from_public_key = single_key::new_public_key_from_bytes(from_public_key_bytes);
+        assert!(
+            single_key::is_slh_dsa_sha2_128s_public_key(&from_public_key),
+            error::invalid_argument(EINVALID_SCHEME)
+        );
+        let from_auth_key = from_public_key.to_authentication_key();
+        assert!(
+            account_resource.authentication_key == from_auth_key,
+            error::unauthenticated(EWRONG_CURRENT_PUBLIC_KEY)
+        );
 
         // Construct a valid `RotationProofChallenge` that `cap_rotate_key` and `cap_update_table` will validate against.
         let curr_auth_key_as_address = from_bcs::to_address(account_resource.authentication_key);
@@ -730,19 +647,9 @@ module aptos_framework::account {
         // Update the `OriginatingAddress` table.
         update_auth_key_and_originating_address_table(addr, account_resource, new_auth_key);
 
-        let verified_public_key_bit_map;
-        if (to_scheme == ED25519_SCHEME) {
-            // Set verified_public_key_bit_map to [0x80, 0x00, 0x00, 0x00] as the public key is verified and there is only one public key.
-            verified_public_key_bit_map = vector[0x80, 0x00, 0x00, 0x00];
-        } else {
-            // The new key is a multi-ed25519 key, so set the verified_public_key_bit_map to the signature bitmap.
-            let len = cap_update_table.length();
-            verified_public_key_bit_map = cap_update_table.slice(len - 4, len);
-        };
-
         event::emit(KeyRotationToPublicKey {
             account: addr,
-            verified_public_key_bit_map,
+            verified_public_key_bit_map: vector[0x80, 0x00, 0x00, 0x00],
             public_key_scheme: to_scheme,
             public_key: to_public_key_bytes,
             old_auth_key,
@@ -778,7 +685,7 @@ module aptos_framework::account {
             new_public_key: new_public_key_bytes,
         };
 
-        // Verifies that the `RotationProofChallenge` from above is signed under the new public key that we are rotating to.        l
+        // Verify that the new key signed the rotation challenge.
         let new_auth_key = assert_valid_rotation_proof_signature_and_get_auth_key(
             new_scheme,
             new_public_key_bytes,
@@ -794,19 +701,9 @@ module aptos_framework::account {
             new_auth_key
         );
 
-        let verified_public_key_bit_map;
-        if (new_scheme == ED25519_SCHEME) {
-            // Set verified_public_key_bit_map to [0x80, 0x00, 0x00, 0x00] as the public key is verified and there is only one public key.
-            verified_public_key_bit_map = vector[0x80, 0x00, 0x00, 0x00];
-        } else {
-            // The new key is a multi-ed25519 key, so set the verified_public_key_bit_map to the signature bitmap.
-            let len = cap_update_table.length();
-            verified_public_key_bit_map = cap_update_table.slice(len - 4, len);
-        };
-
         event::emit(KeyRotationToPublicKey {
             account: rotation_cap_offerer_address,
-            verified_public_key_bit_map,
+            verified_public_key_bit_map: vector[0x80, 0x00, 0x00, 0x00],
             public_key_scheme: new_scheme,
             public_key: new_public_key_bytes,
             old_auth_key,
@@ -827,7 +724,7 @@ module aptos_framework::account {
     /// We prevent such attacks by asking for this extra signature authorizing the key rotation.
     ///
     /// @param rotation_capability_sig_bytes is the signature by the account owner's key on `RotationCapabilityOfferProofChallengeV2`.
-    /// @param account_scheme is the scheme of the account (ed25519 or multi_ed25519).
+    /// @param account_scheme must be SINGLE_KEY_SCHEME with an SLH-DSA-SHA2-128s public key.
     /// @param account_public_key_bytes is the public key of the account owner.
     /// @param recipient_address is the address of the recipient of the rotation capability - note that if there's an existing rotation capability
     /// offer, calling this function will replace the previous `recipient_address` upon successful verification.
@@ -845,46 +742,23 @@ module aptos_framework::account {
         assert!(exists_at(recipient_address), error::not_found(EACCOUNT_DOES_NOT_EXIST));
 
         // proof that this account intends to delegate its rotation capability to another account
-        let account_resource = &mut Account[addr];
         let proof_challenge = RotationCapabilityOfferProofChallengeV2 {
             chain_id: chain_id::get(),
-            sequence_number: account_resource.sequence_number,
+            sequence_number: get_sequence_number(addr),
             source_address: addr,
             recipient_address,
         };
 
-        // verify the signature on `RotationCapabilityOfferProofChallengeV2` by the account owner
-        if (account_scheme == ED25519_SCHEME) {
-            let pubkey = ed25519::new_unvalidated_public_key_from_bytes(account_public_key_bytes);
-            let expected_auth_key = ed25519::unvalidated_public_key_to_authentication_key(&pubkey);
-            assert!(
-                account_resource.authentication_key == expected_auth_key,
-                error::invalid_argument(EWRONG_CURRENT_PUBLIC_KEY)
-            );
-
-            let rotation_capability_sig = ed25519::new_signature_from_bytes(rotation_capability_sig_bytes);
-            assert!(
-                ed25519::signature_verify_strict_t(&rotation_capability_sig, &pubkey, proof_challenge),
-                error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE)
-            );
-        } else if (account_scheme == MULTI_ED25519_SCHEME) {
-            let pubkey = multi_ed25519::new_unvalidated_public_key_from_bytes(account_public_key_bytes);
-            let expected_auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&pubkey);
-            assert!(
-                account_resource.authentication_key == expected_auth_key,
-                error::invalid_argument(EWRONG_CURRENT_PUBLIC_KEY)
-            );
-
-            let rotation_capability_sig = multi_ed25519::new_signature_from_bytes(rotation_capability_sig_bytes);
-            assert!(
-                multi_ed25519::signature_verify_strict_t(&rotation_capability_sig, &pubkey, proof_challenge),
-                error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE)
-            );
-        } else {
-            abort error::invalid_argument(EINVALID_SCHEME)
-        };
+        verify_signed_message(
+            addr,
+            account_scheme,
+            account_public_key_bytes,
+            rotation_capability_sig_bytes,
+            proof_challenge,
+        );
 
         // update the existing rotation capability offer or put in a new rotation capability offer for the current account
+        let account_resource = &mut Account[addr];
         account_resource.rotation_capability_offer.for.swap_or_fill(recipient_address);
     }
 
@@ -970,7 +844,7 @@ module aptos_framework::account {
     /// Offers signer capability on behalf of `account` to the account at address `recipient_address`.
     /// An account can delegate its signer capability to only one other address at one time.
     /// `signer_capability_key_bytes` is the `SignerCapabilityOfferProofChallengeV2` signed by the account owner's key
-    /// `account_scheme` is the scheme of the account (ed25519 or multi_ed25519).
+    /// `account_scheme` must be SINGLE_KEY_SCHEME with an SLH-DSA-SHA2-128s public key.
     /// `account_public_key_bytes` is the public key of the account owner.
     /// `recipient_address` is the address of the recipient of the signer capability - note that if there's an existing
     /// `recipient_address` in the account owner's `SignerCapabilityOffer`, this will replace the
@@ -1086,25 +960,21 @@ module aptos_framework::account {
         signature: vector<u8>,
         challenge: &RotationProofChallenge
     ): vector<u8> {
-        if (scheme == ED25519_SCHEME) {
-            let pk = ed25519::new_unvalidated_public_key_from_bytes(public_key_bytes);
-            let sig = ed25519::new_signature_from_bytes(signature);
-            assert!(
-                ed25519::signature_verify_strict_t(&sig, &pk, *challenge),
-                std::error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE)
-            );
-            ed25519::unvalidated_public_key_to_authentication_key(&pk)
-        } else if (scheme == MULTI_ED25519_SCHEME) {
-            let pk = multi_ed25519::new_unvalidated_public_key_from_bytes(public_key_bytes);
-            let sig = multi_ed25519::new_signature_from_bytes(signature);
-            assert!(
-                multi_ed25519::signature_verify_strict_t(&sig, &pk, *challenge),
-                std::error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE)
-            );
-            multi_ed25519::unvalidated_public_key_to_authentication_key(&pk)
-        } else {
-            abort error::invalid_argument(EINVALID_SCHEME)
-        }
+        assert!(scheme == SINGLE_KEY_SCHEME, error::invalid_argument(EINVALID_SCHEME));
+        let public_key = single_key::new_public_key_from_bytes(public_key_bytes);
+        assert!(
+            single_key::is_slh_dsa_sha2_128s_public_key(&public_key),
+            error::invalid_argument(EINVALID_SCHEME)
+        );
+        let slh_public_key = slh_dsa_sha2_128s::new_public_key_from_bytes(
+            single_key::slh_dsa_sha2_128s_public_key_to_bytes(&public_key)
+        );
+        let sig = slh_dsa_sha2_128s::new_signature_from_bytes(signature);
+        assert!(
+            slh_dsa_sha2_128s::signature_verify_strict_t(&sig, &slh_public_key, *challenge),
+            error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE)
+        );
+        public_key.to_authentication_key()
     }
 
     /// Update the `OriginatingAddress` table, so that we can find the originating address using the latest address
@@ -1300,37 +1170,25 @@ module aptos_framework::account {
         signed_message_bytes: vector<u8>,
         message: T,
     ) acquires Account {
+        assert!(account_scheme == SINGLE_KEY_SCHEME, error::invalid_argument(EINVALID_SCHEME));
+        let public_key = single_key::new_public_key_from_bytes(account_public_key);
+        assert!(
+            single_key::is_slh_dsa_sha2_128s_public_key(&public_key),
+            error::invalid_argument(EINVALID_SCHEME)
+        );
         let auth_key = get_authentication_key(account);
-        // Verify that the `SignerCapabilityOfferProofChallengeV2` has the right information and is signed by the account owner's key
-        if (account_scheme == ED25519_SCHEME) {
-            let pubkey = ed25519::new_unvalidated_public_key_from_bytes(account_public_key);
-            let expected_auth_key = ed25519::unvalidated_public_key_to_authentication_key(&pubkey);
-            assert!(
-                auth_key == expected_auth_key,
-                error::invalid_argument(EWRONG_CURRENT_PUBLIC_KEY),
-            );
-
-            let signer_capability_sig = ed25519::new_signature_from_bytes(signed_message_bytes);
-            assert!(
-                ed25519::signature_verify_strict_t(&signer_capability_sig, &pubkey, message),
-                error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE),
-            );
-        } else if (account_scheme == MULTI_ED25519_SCHEME) {
-            let pubkey = multi_ed25519::new_unvalidated_public_key_from_bytes(account_public_key);
-            let expected_auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&pubkey);
-            assert!(
-                auth_key == expected_auth_key,
-                error::invalid_argument(EWRONG_CURRENT_PUBLIC_KEY),
-            );
-
-            let signer_capability_sig = multi_ed25519::new_signature_from_bytes(signed_message_bytes);
-            assert!(
-                multi_ed25519::signature_verify_strict_t(&signer_capability_sig, &pubkey, message),
-                error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE),
-            );
-        } else {
-            abort error::invalid_argument(EINVALID_SCHEME)
-        };
+        assert!(
+            auth_key == public_key.to_authentication_key(),
+            error::invalid_argument(EWRONG_CURRENT_PUBLIC_KEY),
+        );
+        let slh_public_key = slh_dsa_sha2_128s::new_public_key_from_bytes(
+            single_key::slh_dsa_sha2_128s_public_key_to_bytes(&public_key)
+        );
+        let signature = slh_dsa_sha2_128s::new_signature_from_bytes(signed_message_bytes);
+        assert!(
+            slh_dsa_sha2_128s::signature_verify_strict_t(&signature, &slh_public_key, message),
+            error::invalid_argument(EINVALID_PROOF_OF_KNOWLEDGE),
+        );
     }
 
     #[test_only]
@@ -1359,7 +1217,7 @@ module aptos_framework::account {
     }
 
     #[test]
-    #[expected_failure(abort_code = 0x10007, location = Self)]
+    #[expected_failure(abort_code = 65548, location = Self)]
     public entry fun test_cannot_control_resource_account_via_auth_key() acquires Account {
         let alice_pk = x"4141414141414141414141414141414141414141414141414141414141414145";
         let alice = create_account_from_ed25519_public_key(alice_pk);
@@ -1505,7 +1363,7 @@ module aptos_framework::account {
     ///////////////////////////////////////////////////////////////////////////
 
     #[test(alice = @0xa11ce)]
-    #[expected_failure(abort_code = 65537, location = aptos_framework::ed25519)]
+    #[expected_failure(abort_code = 65548, location = Self)]
     public entry fun test_empty_public_key(alice: signer) acquires Account, OriginatingAddress {
         create_account(signer::address_of(&alice));
         let pk = vector[];
@@ -1514,7 +1372,7 @@ module aptos_framework::account {
     }
 
     #[test(alice = @0xa11ce)]
-    #[expected_failure(abort_code = 262151, location = Self)]
+    #[expected_failure(abort_code = 65548, location = Self)]
     public entry fun test_empty_signature(alice: signer) acquires Account, OriginatingAddress {
         create_account(signer::address_of(&alice));
         let test_signature = vector[];
@@ -1531,6 +1389,13 @@ module aptos_framework::account {
         alice
     }
 
+    #[test_only]
+    public fun create_account_from_slh_dsa_public_key(pk_bytes: vector<u8>): signer {
+        let pk = single_key::new_public_key_from_bytes(pk_bytes);
+        assert!(single_key::is_slh_dsa_sha2_128s_public_key(&pk), 0);
+        create_account_unchecked(from_bcs::to_address(pk.to_authentication_key()))
+    }
+
     //
     // Tests for offering & revoking signer capabilities
     //
@@ -1538,9 +1403,10 @@ module aptos_framework::account {
     #[test(bob = @0x345)]
     #[expected_failure(abort_code = 65544, location = Self)]
     public entry fun test_invalid_offer_signer_capability(bob: signer) acquires Account {
-        let (_alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (_alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1552,21 +1418,28 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let sig = ed25519::sign_struct(&_alice_sk, challenge);
+        let sig = aptos_std::slh_dsa_sha2_128s::sign_struct(&_alice_sk, challenge);
 
         // Maul the signature and make sure the call would fail
-        let invalid_signature = ed25519::signature_to_bytes(&sig);
+        let invalid_signature = aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&sig);
         let first_sig_byte = &mut invalid_signature[0];
         *first_sig_byte ^= 1;
 
-        offer_signer_capability(&alice, invalid_signature, 0, alice_pk_bytes, bob_addr);
+        offer_signer_capability(
+            &alice,
+            invalid_signature,
+            SINGLE_KEY_SCHEME,
+            alice_pk_bytes,
+            bob_addr,
+        );
     }
 
     #[test(bob = @0x345)]
     public entry fun test_valid_check_signer_capability_and_create_authorized_signer(bob: signer) acquires Account {
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1578,12 +1451,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_signer_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_signer_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_signer_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_signer_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_signer_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             bob_addr
         );
@@ -1597,9 +1471,10 @@ module aptos_framework::account {
 
     #[test(bob = @0x345)]
     public entry fun test_get_signer_cap_and_is_signer_cap(bob: signer) acquires Account {
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1611,12 +1486,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_signer_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_signer_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_signer_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_signer_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_signer_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             bob_addr
         );
@@ -1632,9 +1508,10 @@ module aptos_framework::account {
         bob: signer,
         charlie: signer
     ) acquires Account {
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1646,12 +1523,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_signer_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_signer_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_signer_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_signer_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_signer_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             bob_addr
         );
@@ -1664,9 +1542,10 @@ module aptos_framework::account {
 
     #[test(bob = @0x345)]
     public entry fun test_valid_revoke_signer_capability(bob: signer) acquires Account {
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1678,12 +1557,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_signer_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_signer_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_signer_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_signer_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_signer_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             bob_addr
         );
@@ -1693,9 +1573,10 @@ module aptos_framework::account {
     #[test(bob = @0x345, charlie = @0x567)]
     #[expected_failure(abort_code = 393230, location = Self)]
     public entry fun test_invalid_revoke_signer_capability(bob: signer, charlie: signer) acquires Account {
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
         let alice_account_resource = &Account[alice_addr];
 
@@ -1710,11 +1591,12 @@ module aptos_framework::account {
             source_address: alice_addr,
             recipient_address: bob_addr,
         };
-        let alice_signer_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_signer_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
         offer_signer_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_signer_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_signer_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             bob_addr
         );
@@ -1727,9 +1609,10 @@ module aptos_framework::account {
     #[test(bob = @0x345, framework = @aptos_framework)]
     public entry fun test_valid_offer_rotation_capability(bob: signer, framework: signer) acquires Account {
         chain_id::initialize_for_test(&framework, 4);
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1742,12 +1625,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_rotation_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_rotation_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_rotation_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_rotation_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_rotation_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             bob_addr
         );
@@ -1760,9 +1644,10 @@ module aptos_framework::account {
     #[expected_failure(abort_code = 65544, location = Self)]
     public entry fun test_invalid_offer_rotation_capability(bob: signer, framework: signer) acquires Account {
         chain_id::initialize_for_test(&framework, 4);
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1776,12 +1661,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_rotation_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_rotation_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_rotation_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_rotation_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_rotation_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             signer::address_of(&bob)
         );
@@ -1790,9 +1676,10 @@ module aptos_framework::account {
     #[test(bob = @0x345, framework = @aptos_framework)]
     public entry fun test_valid_revoke_rotation_capability(bob: signer, framework: signer) acquires Account {
         chain_id::initialize_for_test(&framework, 4);
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1805,12 +1692,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_rotation_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_rotation_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_rotation_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_rotation_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_rotation_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             signer::address_of(&bob)
         );
@@ -1825,9 +1713,10 @@ module aptos_framework::account {
         framework: signer
     ) acquires Account {
         chain_id::initialize_for_test(&framework, 4);
-        let (alice_sk, alice_pk) = ed25519::generate_keys();
-        let alice_pk_bytes = ed25519::validated_public_key_to_bytes(&alice_pk);
-        let alice = create_account_from_ed25519_public_key(alice_pk_bytes);
+        let (alice_sk, alice_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let alice_pk = single_key::from_slh_dsa_sha2_128s_public_key(alice_pk);
+        let alice_pk_bytes = bcs::to_bytes(&alice_pk);
+        let alice = create_account_from_slh_dsa_public_key(alice_pk_bytes);
         let alice_addr = signer::address_of(&alice);
 
         let bob_addr = signer::address_of(&bob);
@@ -1841,12 +1730,13 @@ module aptos_framework::account {
             recipient_address: bob_addr,
         };
 
-        let alice_rotation_capability_offer_sig = ed25519::sign_struct(&alice_sk, challenge);
+        let alice_rotation_capability_offer_sig =
+            aptos_std::slh_dsa_sha2_128s::sign_struct(&alice_sk, challenge);
 
         offer_rotation_capability(
             &alice,
-            ed25519::signature_to_bytes(&alice_rotation_capability_offer_sig),
-            0,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&alice_rotation_capability_offer_sig),
+            SINGLE_KEY_SCHEME,
             alice_pk_bytes,
             signer::address_of(&bob)
         );
@@ -1858,39 +1748,41 @@ module aptos_framework::account {
     //
 
     #[test(account = @aptos_framework)]
-    public entry fun test_valid_rotate_authentication_key_multi_ed25519_to_multi_ed25519(
+    public entry fun test_valid_rotate_authentication_key_slh_dsa_to_slh_dsa(
         account: signer
     ) acquires Account, OriginatingAddress {
         initialize(&account);
-        let (curr_sk, curr_pk) = multi_ed25519::generate_keys(2, 3);
-        let curr_pk_unvalidated = multi_ed25519::public_key_to_unvalidated(&curr_pk);
-        let curr_auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&curr_pk_unvalidated);
+        let (curr_sk, curr_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let curr_pk = single_key::from_slh_dsa_sha2_128s_public_key(curr_pk);
+        let curr_pk_bytes = bcs::to_bytes(&curr_pk);
+        let curr_auth_key = curr_pk.to_authentication_key();
         let alice_addr = from_bcs::to_address(curr_auth_key);
-        let alice = create_account_unchecked(alice_addr);
+        let alice = create_account_from_slh_dsa_public_key(curr_pk_bytes);
 
-        let (new_sk, new_pk) = multi_ed25519::generate_keys(4, 5);
-        let new_pk_unvalidated = multi_ed25519::public_key_to_unvalidated(&new_pk);
-        let new_auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&new_pk_unvalidated);
+        let (new_sk, new_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let new_pk = single_key::from_slh_dsa_sha2_128s_public_key(new_pk);
+        let new_pk_bytes = bcs::to_bytes(&new_pk);
+        let new_auth_key = new_pk.to_authentication_key();
         let new_address = from_bcs::to_address(new_auth_key);
 
         let challenge = RotationProofChallenge {
             sequence_number: Account[alice_addr].sequence_number,
             originator: alice_addr,
             current_auth_key: alice_addr,
-            new_public_key: multi_ed25519::unvalidated_public_key_to_bytes(&new_pk_unvalidated),
+            new_public_key: new_pk_bytes,
         };
 
-        let from_sig = multi_ed25519::sign_struct(&curr_sk, challenge);
-        let to_sig = multi_ed25519::sign_struct(&new_sk, challenge);
+        let from_sig = aptos_std::slh_dsa_sha2_128s::sign_struct(&curr_sk, challenge);
+        let to_sig = aptos_std::slh_dsa_sha2_128s::sign_struct(&new_sk, challenge);
 
         rotate_authentication_key(
             &alice,
-            MULTI_ED25519_SCHEME,
-            multi_ed25519::unvalidated_public_key_to_bytes(&curr_pk_unvalidated),
-            MULTI_ED25519_SCHEME,
-            multi_ed25519::unvalidated_public_key_to_bytes(&new_pk_unvalidated),
-            multi_ed25519::signature_to_bytes(&from_sig),
-            multi_ed25519::signature_to_bytes(&to_sig),
+            SINGLE_KEY_SCHEME,
+            curr_pk_bytes,
+            SINGLE_KEY_SCHEME,
+            new_pk_bytes,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&from_sig),
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&to_sig),
         );
         let address_map = &OriginatingAddress[@aptos_framework].address_map;
         let expected_originating_address = address_map.borrow(new_address);
@@ -1899,42 +1791,41 @@ module aptos_framework::account {
     }
 
     #[test(account = @aptos_framework)]
-    public entry fun test_valid_rotate_authentication_key_multi_ed25519_to_ed25519(
+    public entry fun test_valid_rotate_authentication_key_with_rotation_capability(
         account: signer
     ) acquires Account, OriginatingAddress {
         initialize(&account);
 
-        let (curr_sk, curr_pk) = multi_ed25519::generate_keys(2, 3);
-        let curr_pk_unvalidated = multi_ed25519::public_key_to_unvalidated(&curr_pk);
-        let curr_auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&curr_pk_unvalidated);
+        let (_curr_sk, curr_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let curr_pk = single_key::from_slh_dsa_sha2_128s_public_key(curr_pk);
+        let curr_pk_bytes = bcs::to_bytes(&curr_pk);
+        let curr_auth_key = curr_pk.to_authentication_key();
         let alice_addr = from_bcs::to_address(curr_auth_key);
-        let alice = create_account_unchecked(alice_addr);
+        let _alice = create_account_from_slh_dsa_public_key(curr_pk_bytes);
+        let delegate = create_account_unchecked(@0xdede);
+        let delegate_addr = signer::address_of(&delegate);
+        set_rotation_capability_offer(alice_addr, delegate_addr);
 
-        let account_resource = &mut Account[alice_addr];
-
-        let (new_sk, new_pk) = ed25519::generate_keys();
-        let new_pk_unvalidated = ed25519::public_key_to_unvalidated(&new_pk);
-        let new_auth_key = ed25519::unvalidated_public_key_to_authentication_key(&new_pk_unvalidated);
+        let (new_sk, new_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let new_pk = single_key::from_slh_dsa_sha2_128s_public_key(new_pk);
+        let new_pk_bytes = bcs::to_bytes(&new_pk);
+        let new_auth_key = new_pk.to_authentication_key();
         let new_addr = from_bcs::to_address(new_auth_key);
 
         let challenge = RotationProofChallenge {
-            sequence_number: account_resource.sequence_number,
+            sequence_number: Account[delegate_addr].sequence_number,
             originator: alice_addr,
             current_auth_key: alice_addr,
-            new_public_key: ed25519::unvalidated_public_key_to_bytes(&new_pk_unvalidated),
+            new_public_key: new_pk_bytes,
         };
 
-        let from_sig = multi_ed25519::sign_struct(&curr_sk, challenge);
-        let to_sig = ed25519::sign_struct(&new_sk, challenge);
-
-        rotate_authentication_key(
-            &alice,
-            MULTI_ED25519_SCHEME,
-            multi_ed25519::unvalidated_public_key_to_bytes(&curr_pk_unvalidated),
-            ED25519_SCHEME,
-            ed25519::unvalidated_public_key_to_bytes(&new_pk_unvalidated),
-            multi_ed25519::signature_to_bytes(&from_sig),
-            ed25519::signature_to_bytes(&to_sig),
+        let signature = aptos_std::slh_dsa_sha2_128s::sign_struct(&new_sk, challenge);
+        rotate_authentication_key_with_rotation_capability(
+            &delegate,
+            alice_addr,
+            SINGLE_KEY_SCHEME,
+            new_pk_bytes,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&signature),
         );
 
         let address_map = &OriginatingAddress[@aptos_framework].address_map;
@@ -1944,6 +1835,7 @@ module aptos_framework::account {
     }
 
     #[test(account = @aptos_framework)]
+    #[expected_failure(abort_code = 65548, location = Self)]
     public entry fun test_add_ed25519_backup_key_to_keyless_account(
         account: signer
     ) acquires Account {
@@ -1985,9 +1877,9 @@ module aptos_framework::account {
         let alice_addr = @0x1234;
         let alice = create_account_unchecked(alice_addr);
 
-        let (_new_sk, new_pk) = ed25519::generate_keys();
-        let new_pk_unvalidated = ed25519::public_key_to_unvalidated(&new_pk);
-        let new_auth_key = ed25519::unvalidated_public_key_to_authentication_key(&new_pk_unvalidated);
+        let (_new_sk, new_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let new_pk = single_key::from_slh_dsa_sha2_128s_public_key(new_pk);
+        let new_auth_key = new_pk.to_authentication_key();
         let _new_addr = from_bcs::to_address(new_auth_key);
 
         rotate_authentication_key_call(&alice, new_auth_key);
@@ -1995,7 +1887,40 @@ module aptos_framework::account {
     }
 
     #[test(account = @aptos_framework)]
-    public entry fun test_rotate_ed25519_to_ed25519_and_slh_dsa_multi_key(account: &signer) acquires Account {
+    public entry fun test_rotate_authentication_key_from_slh_dsa_public_key(account: &signer) acquires Account {
+        initialize(account);
+        let alice = create_account_unchecked(@0x1234);
+        let (_secret_key, slh_public_key) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let single_public_key = single_key::from_slh_dsa_sha2_128s_public_key(slh_public_key);
+        let public_key_bytes = bcs::to_bytes(&single_public_key);
+        let expected_auth_key = single_public_key.to_authentication_key();
+
+        rotate_authentication_key_from_public_key(
+            &alice,
+            SINGLE_KEY_SCHEME,
+            public_key_bytes,
+        );
+        assert!(Account[@0x1234].authentication_key == expected_auth_key, 0);
+    }
+
+    #[test(account = @aptos_framework)]
+    #[expected_failure(abort_code = 65548, location = Self)]
+    public entry fun test_reject_ed25519_single_key_rotation(account: &signer) acquires Account {
+        initialize(account);
+        let alice = create_account_unchecked(@0x1234);
+        let (_secret_key, ed_public_key) = ed25519::generate_keys();
+        let single_public_key = single_key::from_ed25519_public_key(ed_public_key);
+
+        rotate_authentication_key_from_public_key(
+            &alice,
+            SINGLE_KEY_SCHEME,
+            bcs::to_bytes(&single_public_key),
+        );
+    }
+
+    #[test(account = @aptos_framework)]
+    #[expected_failure(abort_code = 65548, location = Self)]
+    public entry fun test_reject_multi_key_rotation(account: &signer) acquires Account {
         initialize(account);
 
         let alice_addr = @0x1234;

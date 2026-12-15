@@ -35,6 +35,25 @@ module aptos_framework::aptos_coin_tests {
     }
 
     #[test]
+    fun test_aptos_coin_can_reach_maximum_supply() {
+        let max_supply = 100_000_000_000_000_000;
+        mint_apt_fa_to_primary_fungible_store_for_test(@aptos_framework, max_supply);
+        let metadata = object::address_to_object<Metadata>(@aptos_fungible_asset);
+        assert!(
+            fungible_asset::supply(metadata) == std::option::some(max_supply as u128),
+            0
+        );
+    }
+
+    #[test]
+    #[expected_failure]
+    fun test_aptos_coin_cannot_exceed_maximum_supply() {
+        let max_supply = 100_000_000_000_000_000;
+        mint_apt_fa_to_primary_fungible_store_for_test(@aptos_framework, max_supply);
+        mint_apt_fa_to_primary_fungible_store_for_test(@aptos_framework, 1);
+    }
+
+    #[test]
     fun test_fa_helpers_for_test() {
         assert!(!object::object_exists<Metadata>(@aptos_fungible_asset), 0);
         aptos_coin::ensure_initialized_with_apt_fa_metadata_for_test();

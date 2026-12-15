@@ -707,29 +707,25 @@ spec aptos_framework::stake {
         let post post_pending_inactive_value = post_stake_pool.pending_inactive.value;
         let post post_inactive_value = post_stake_pool.inactive.value;
         ensures post_stake_pool.pending_active.value == 0;
-        // Besides rewards, active and pending_inactive stake can only grow by the
-        // distributed transaction fees.
-        let no_fee = !exists<PendingTransactionFee>(@aptos_framework);
+        // Recorded transaction fees are discarded; only staking rewards can increase stake.
         let expired = spec_get_reconfig_start_time_secs() >= stake_pool.locked_until_secs;
         ensures post_active_value
-            >= stake_pool.active.value + rewards_amount_1
-                + stake_pool.pending_active.value;
-        ensures no_fee ==> post_active_value
-            == stake_pool.active.value + rewards_amount_1
+            >= stake_pool.active.value + stake_pool.pending_active.value;
+        ensures post_active_value
+            <= stake_pool.active.value + rewards_amount_1
                 + stake_pool.pending_active.value;
         // when current lockup cycle has expired, pending inactive should be fully unlocked and moved into inactive
         ensures expired ==> post_pending_inactive_value == 0
             && post_inactive_value
                 >= stake_pool.inactive.value + stake_pool.pending_inactive.value
+            && post_inactive_value
+                <= stake_pool.inactive.value + stake_pool.pending_inactive.value
                     + rewards_amount_2;
-        ensures expired && no_fee ==> post_inactive_value
-            == stake_pool.inactive.value + stake_pool.pending_inactive.value
-                + rewards_amount_2;
         ensures !expired ==> post_inactive_value == stake_pool.inactive.value
             && post_pending_inactive_value
-                >= stake_pool.pending_inactive.value + rewards_amount_2;
-        ensures !expired && no_fee ==> post_pending_inactive_value
-            == stake_pool.pending_inactive.value + rewards_amount_2;
+                >= stake_pool.pending_inactive.value
+            && post_pending_inactive_value
+                <= stake_pool.pending_inactive.value + rewards_amount_2;
     }
 
     spec schema UpdateStakePoolAbortsIf {
@@ -754,24 +750,14 @@ spec aptos_framework::stake {
         include DistributeRewardsAbortsIf;
 
         ensures old(stake.value) > 0 ==>
-            result
-                == spec_rewards_amount(
-                    old(stake.value),
-                    num_successful_proposals,
-                    num_total_proposals,
-                    rewards_rate,
-                    rewards_rate_denominator
-                );
-        ensures old(stake.value) > 0 ==>
-            stake.value
-                == old(stake.value)
-                    + spec_rewards_amount(
-                        old(stake.value),
-                        num_successful_proposals,
-                        num_total_proposals,
-                        rewards_rate,
-                        rewards_rate_denominator
-                    );
+            result <= spec_rewards_amount(
+                old(stake.value),
+                num_successful_proposals,
+                num_total_proposals,
+                rewards_rate,
+                rewards_rate_denominator
+            );
+        ensures stake.value == old(stake.value) + result;
         ensures old(stake.value) == 0 ==> result == 0;
         let coin_addr = aptos_std::type_info::type_of<AptosCoin>().account_address;
         ensures exists<coin::CoinInfo<AptosCoin>>(coin_addr)

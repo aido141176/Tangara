@@ -62,6 +62,10 @@ pub fn all_natives(
     add_natives_from_module!("account", account::make_all(builder));
     add_natives_from_module!("create_signer", create_signer::make_all(builder));
     add_natives_from_module!("ed25519", ed25519::make_all(builder));
+    add_natives_from_module!(
+        "slh_dsa_sha2_128s",
+        cryptography::slh_dsa::make_all(builder)
+    );
     add_natives_from_module!("crypto_algebra", cryptography::algebra::make_all(builder));
     add_natives_from_module!("genesis", create_signer::make_all(builder));
     add_natives_from_module!("multi_ed25519", multi_ed25519::make_all(builder));

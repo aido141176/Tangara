@@ -39,6 +39,8 @@ pub const MAX_NUM_OF_SIGS: usize = 32;
 pub enum AuthenticationError {
     /// The number of signatures exceeds the maximum supported.
     MaxSignaturesExceeded,
+    /// Only a SingleKey authenticator wrapping SLH-DSA-SHA2-128s is accepted.
+    UnsupportedSignatureScheme,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +160,10 @@ impl TransactionAuthenticator {
 
     /// Return Ok if all AccountAuthenticator's public keys match their signatures, Err otherwise
     pub fn verify(&self, raw_txn: &RawTransaction) -> Result<()> {
+        ensure!(
+            self.uses_only_slh_dsa_authenticators(),
+            AuthenticationError::UnsupportedSignatureScheme
+        );
         let num_sigs: usize = self.sender().number_of_signatures()
             + self
                 .secondary_signers()
@@ -242,6 +248,37 @@ impl TransactionAuthenticator {
                 Ok(())
             },
             Self::SingleSender { sender } => sender.verify(&raw_txn_for_signing),
+        }
+    }
+
+    fn uses_only_slh_dsa_authenticators(&self) -> bool {
+        let is_slh_dsa = |authenticator: &AccountAuthenticator| {
+            matches!(
+                authenticator,
+                AccountAuthenticator::SingleKey { authenticator }
+                    if matches!(authenticator.public_key(), AnyPublicKey::SlhDsa_Sha2_128s { .. })
+                        && matches!(authenticator.signature(), AnySignature::SlhDsa_Sha2_128s { .. })
+            )
+        };
+
+        match self {
+            Self::Ed25519 { .. } | Self::MultiEd25519 { .. } => false,
+            Self::MultiAgent {
+                sender,
+                secondary_signers,
+                ..
+            } => is_slh_dsa(sender) && secondary_signers.iter().all(is_slh_dsa),
+            Self::FeePayer {
+                sender,
+                secondary_signers,
+                fee_payer_signer,
+                ..
+            } => {
+                is_slh_dsa(sender)
+                    && secondary_signers.iter().all(is_slh_dsa)
+                    && is_slh_dsa(fee_payer_signer)
+            },
+            Self::SingleSender { sender } => is_slh_dsa(sender),
         }
     }
 
@@ -855,6 +892,10 @@ impl AccountAuthenticator {
 
     /// Return Ok if the authenticator's public key matches its signature, Err otherwise
     pub fn verify<T: Serialize + CryptoHash>(&self, message: &T) -> Result<()> {
+        ensure!(
+            self.is_slh_dsa_single_key(),
+            AuthenticationError::UnsupportedSignatureScheme
+        );
         match self {
             Self::Ed25519 {
                 public_key,
@@ -881,6 +922,15 @@ impl AccountAuthenticator {
                 Ok(())
             },
         }
+    }
+
+    fn is_slh_dsa_single_key(&self) -> bool {
+        matches!(
+            self,
+            Self::SingleKey { authenticator }
+                if matches!(authenticator.public_key(), AnyPublicKey::SlhDsa_Sha2_128s { .. })
+                    && matches!(authenticator.signature(), AnySignature::SlhDsa_Sha2_128s { .. })
+        )
     }
 
     /// Return the raw bytes of `self.public_key`
@@ -1812,7 +1862,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_ed25519_single_key_auth() {
+    fn reject_ed25519_single_key_auth() {
         let sender = Ed25519PrivateKey::generate_for_testing();
         let sender_pub = sender.public_key();
 
@@ -1843,11 +1893,11 @@ mod tests {
         );
         let account_auth = AccountAuthenticator::single_key(sk_auth);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn, account_auth);
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
     }
 
     #[test]
-    fn verify_secp256k1_ecdsa_single_key_auth() {
+    fn reject_secp256k1_ecdsa_single_key_auth() {
         let fake_sender = Ed25519PrivateKey::generate_for_testing();
         let fake_sender_pub = fake_sender.public_key();
 
@@ -1877,11 +1927,11 @@ mod tests {
         );
         let account_auth = AccountAuthenticator::single_key(sk_auth);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn, account_auth);
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
     }
 
     #[test]
-    fn verify_multi_key_auth() {
+    fn reject_multi_key_auth() {
         let sender0 = Ed25519PrivateKey::generate_for_testing();
         let sender0_pub = sender0.public_key();
         let any_sender0_pub = AnyPublicKey::ed25519(sender0_pub.clone());
@@ -1936,58 +1986,59 @@ mod tests {
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
         signed_txn.verify_signature().unwrap_err();
 
-        let mk_auth_01 = MultiKeyAuthenticator::new(multi_key.clone(), vec![
-            (0, signature0.clone()),
-            (1, signature1.clone()),
-        ])
+        let mk_auth_01 = MultiKeyAuthenticator::new(
+            multi_key.clone(),
+            vec![(0, signature0.clone()), (1, signature1.clone())],
+        )
         .unwrap();
         let single_key_authenticators = mk_auth_01.to_single_key_authenticators().unwrap();
-        assert_eq!(single_key_authenticators, vec![
-            sender0_auth.clone(),
-            sender1_auth.clone()
-        ]);
+        assert_eq!(
+            single_key_authenticators,
+            vec![sender0_auth.clone(), sender1_auth.clone()]
+        );
         let account_auth = AccountAuthenticator::multi_key(mk_auth_01);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
 
-        let mk_auth_02 = MultiKeyAuthenticator::new(multi_key.clone(), vec![
-            (0, signature0.clone()),
-            (2, signature1.clone()),
-        ])
+        let mk_auth_02 = MultiKeyAuthenticator::new(
+            multi_key.clone(),
+            vec![(0, signature0.clone()), (2, signature1.clone())],
+        )
         .unwrap();
         let single_key_authenticators = mk_auth_02.to_single_key_authenticators().unwrap();
-        assert_eq!(single_key_authenticators, vec![
-            sender0_auth.clone(),
-            sender1_auth.clone()
-        ]);
+        assert_eq!(
+            single_key_authenticators,
+            vec![sender0_auth.clone(), sender1_auth.clone()]
+        );
         let account_auth = AccountAuthenticator::multi_key(mk_auth_02);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
 
-        let mk_auth_12 = MultiKeyAuthenticator::new(multi_key.clone(), vec![
-            (1, signature1.clone()),
-            (2, signature1.clone()),
-        ])
+        let mk_auth_12 = MultiKeyAuthenticator::new(
+            multi_key.clone(),
+            vec![(1, signature1.clone()), (2, signature1.clone())],
+        )
         .unwrap();
         let single_key_authenticators = mk_auth_12.to_single_key_authenticators().unwrap();
-        assert_eq!(single_key_authenticators, vec![
-            sender1_auth.clone(),
-            sender1_auth.clone()
-        ]);
+        assert_eq!(
+            single_key_authenticators,
+            vec![sender1_auth.clone(), sender1_auth.clone()]
+        );
         let account_auth = AccountAuthenticator::multi_key(mk_auth_12);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
 
-        MultiKeyAuthenticator::new(multi_key.clone(), vec![
-            (0, signature0.clone()),
-            (0, signature0.clone()),
-        ])
+        MultiKeyAuthenticator::new(
+            multi_key.clone(),
+            vec![(0, signature0.clone()), (0, signature0.clone())],
+        )
         .unwrap_err();
     }
 
     #[test]
-    fn verify_fee_payer_with_optional_fee_payer_address() {
-        // This massive test basically verifies that various combinations of signatures work
+    fn reject_legacy_fee_payer_authenticators() {
+        // These transactions exercise fee-payer shapes with legacy signatures, which the
+        // protocol-wide SLH-DSA-only policy rejects.
         // with the appropriate verifiers:
         let sender = Ed25519PrivateKey::generate_for_testing();
         let sender_pub = sender.public_key();
@@ -2032,7 +2083,7 @@ mod tests {
             )
             .unwrap()
             .into_inner();
-        original_fee_payer.clone().check_signature().unwrap();
+        original_fee_payer.clone().check_signature().unwrap_err();
 
         let (_sender_actual, second_signers_actual, fee_payer_signer_actual) =
             match original_fee_payer.authenticator_ref() {
@@ -2057,7 +2108,7 @@ mod tests {
             )
             .unwrap()
             .into_inner();
-        new_fee_payer.clone().check_signature().unwrap();
+        new_fee_payer.clone().check_signature().unwrap_err();
 
         let (sender_zero, second_signers_zero, fee_payer_signer_zero) =
             match new_fee_payer.authenticator_ref() {
@@ -2111,7 +2162,7 @@ mod tests {
             fee_payer_addr,
             fee_payer_signer_actual.clone(),
         );
-        fee_payer_partial_at_signing_0.verify(&raw_txn).unwrap();
+        fee_payer_partial_at_signing_0.verify(&raw_txn).unwrap_err();
 
         let fee_payer_partial_at_signing_1 = TransactionAuthenticator::fee_payer(
             sender_zero.clone(),
@@ -2120,7 +2171,7 @@ mod tests {
             fee_payer_addr,
             fee_payer_signer_actual.clone(),
         );
-        fee_payer_partial_at_signing_1.verify(&raw_txn).unwrap();
+        fee_payer_partial_at_signing_1.verify(&raw_txn).unwrap_err();
 
         let fee_payer_bad_0 = TransactionAuthenticator::fee_payer(
             sender_bad.clone(),
@@ -2239,10 +2290,10 @@ mod tests {
         let second_sender0_auth = AccountAuthenticator::single_key(second_sender0_sk_auth.clone());
         let second_sender1_auth = AccountAuthenticator::single_key(second_sender1_sk_auth.clone());
         let fee_payer_multi_key_auth = AccountAuthenticator::multi_key(
-            MultiKeyAuthenticator::new(multi_key.clone(), vec![
-                (0, fee_payer0_sig.clone()),
-                (1, fee_payer1_sig.clone()),
-            ])
+            MultiKeyAuthenticator::new(
+                multi_key.clone(),
+                vec![(0, fee_payer0_sig.clone()), (1, fee_payer1_sig.clone())],
+            )
             .unwrap(),
         );
 
@@ -2255,25 +2306,31 @@ mod tests {
         );
 
         let authenticators = txn_auth.all_signers();
-        assert_eq!(authenticators, vec![
-            sender_auth,
-            second_sender0_auth,
-            second_sender1_auth,
-            fee_payer_multi_key_auth
-        ]);
+        assert_eq!(
+            authenticators,
+            vec![
+                sender_auth,
+                second_sender0_auth,
+                second_sender1_auth,
+                fee_payer_multi_key_auth
+            ]
+        );
 
         let single_key_authenticators = txn_auth.to_single_key_authenticators().unwrap();
-        assert_eq!(single_key_authenticators, vec![
-            sender_sk_auth,
-            second_sender0_sk_auth,
-            second_sender1_sk_auth,
-            fee_payer0_sk_auth,
-            fee_payer1_sk_auth
-        ]);
+        assert_eq!(
+            single_key_authenticators,
+            vec![
+                sender_sk_auth,
+                second_sender0_sk_auth,
+                second_sender1_sk_auth,
+                fee_payer0_sk_auth,
+                fee_payer1_sk_auth
+            ]
+        );
     }
 
     #[test]
-    fn verify_webauthn_single_key_auth() {
+    fn reject_webauthn_single_key_auth() {
         let public_key_bytes = Vec::from_hex("04c5d2864ca7d52815f25f452b34dd0a14c38279fd1c1d93b971cb7f5180fd5b86463f085b6c8ae8071e7ecadf6ccffa588a8ae424d5a6486d4fc58546f5007dc8").unwrap();
         let public_key = PublicKey::try_from(public_key_bytes.as_slice()).unwrap();
 
@@ -2329,11 +2386,11 @@ mod tests {
         let signed_txn = SignedTransaction::new_single_sender(raw_transaction, account_auth);
 
         let verification_result = signed_txn.verify_signature();
-        assert!(verification_result.is_ok());
+        assert!(verification_result.is_err());
     }
 
     #[test]
-    fn test_keyless_openid_txn() {
+    fn reject_keyless_openid_txn() {
         let esk = get_sample_esk();
         let (mut sig, pk) = get_sample_openid_sig_and_pk();
         let sender_addr =
@@ -2359,7 +2416,7 @@ mod tests {
         let account_auth = AccountAuthenticator::single_key(single_key_auth);
         let signed_txn =
             SignedTransaction::new_single_sender(raw_txn.clone(), account_auth.clone());
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
 
         // Badly-signed TXN
         raw_txn.expiration_timestamp_secs += 1;
@@ -2368,7 +2425,7 @@ mod tests {
     }
 
     #[test]
-    fn test_keyless_groth16_txn() {
+    fn reject_keyless_groth16_txn() {
         let esk = get_sample_esk();
         let (mut sig, pk) = get_sample_groth16_sig_and_pk();
         let sender_addr =
@@ -2399,7 +2456,7 @@ mod tests {
         let signed_txn =
             SignedTransaction::new_single_sender(raw_txn.clone(), account_auth.clone());
 
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
 
         // Badly-signed TXN
         raw_txn.expiration_timestamp_secs += 1;
@@ -2498,7 +2555,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_ed25519_encrypted_payload_after_decryption() {
+    fn reject_ed25519_encrypted_payload_after_decryption() {
         let sender_key = Ed25519PrivateKey::generate_for_testing();
         let sender_pub = sender_key.public_key();
         let sender_addr = AuthenticationKey::ed25519(&sender_pub).account_address();
@@ -2517,8 +2574,8 @@ mod tests {
         let signature = sender_key.sign(&raw_txn).unwrap();
         let mut signed_txn = SignedTransaction::new(raw_txn, sender_pub, signature);
 
-        // Verify passes with the original Encrypted payload.
-        signed_txn.verify_signature().unwrap();
+        // Legacy authentication is rejected even when the payload is encrypted.
+        signed_txn.verify_signature().unwrap_err();
 
         // Simulate decryption (Encrypted -> Decrypted).
         simulate_decryption(
@@ -2529,12 +2586,12 @@ mod tests {
             encryption_epoch,
         );
 
-        // Signature should still verify because as_encrypted_variant() converts back.
-        signed_txn.verify_signature().unwrap();
+        // Decrypting the internal payload representation does not change the rejection.
+        signed_txn.verify_signature().unwrap_err();
     }
 
     #[test]
-    fn verify_fee_payer_encrypted_payload_after_decryption() {
+    fn reject_fee_payer_encrypted_payload_after_decryption() {
         let sender_key = Ed25519PrivateKey::generate_for_testing();
         let sender_pub = sender_key.public_key();
         let sender_addr = AuthenticationKey::ed25519(&sender_pub).account_address();
@@ -2573,8 +2630,8 @@ mod tests {
             fee_payer_auth,
         );
 
-        // Verify passes with Encrypted payload.
-        signed_txn.verify_signature().unwrap();
+        // The sender and fee payer use a legacy scheme.
+        signed_txn.verify_signature().unwrap_err();
 
         // Simulate decryption.
         simulate_decryption(
@@ -2585,12 +2642,12 @@ mod tests {
             encryption_epoch,
         );
 
-        // Signature should still verify.
-        signed_txn.verify_signature().unwrap();
+        // Decryption does not make the legacy authentication scheme acceptable.
+        signed_txn.verify_signature().unwrap_err();
     }
 
     #[test]
-    fn verify_multi_agent_encrypted_payload_after_decryption() {
+    fn reject_multi_agent_encrypted_payload_after_decryption() {
         let sender_key = Ed25519PrivateKey::generate_for_testing();
         let sender_pub = sender_key.public_key();
         let sender_addr = AuthenticationKey::ed25519(&sender_pub).account_address();
@@ -2619,12 +2676,14 @@ mod tests {
         let sender_auth = AccountAuthenticator::ed25519(sender_pub, sender_sig);
         let secondary_auth = AccountAuthenticator::ed25519(secondary_pub, secondary_sig);
 
-        let mut signed_txn =
-            SignedTransaction::new_multi_agent(raw_txn, sender_auth, vec![secondary_addr], vec![
-                secondary_auth,
-            ]);
+        let mut signed_txn = SignedTransaction::new_multi_agent(
+            raw_txn,
+            sender_auth,
+            vec![secondary_addr],
+            vec![secondary_auth],
+        );
 
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
 
         simulate_decryption(
             &mut signed_txn,
@@ -2634,11 +2693,11 @@ mod tests {
             encryption_epoch,
         );
 
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
     }
 
     #[test]
-    fn verify_single_sender_encrypted_payload_after_decryption() {
+    fn reject_single_sender_ed25519_encrypted_payload_after_decryption() {
         let sender_key = Ed25519PrivateKey::generate_for_testing();
         let sender_pub = sender_key.public_key();
         let sender_addr =
@@ -2664,7 +2723,7 @@ mod tests {
         let account_auth = AccountAuthenticator::single_key(sk_auth);
         let mut signed_txn = SignedTransaction::new_single_sender(raw_txn, account_auth);
 
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
 
         simulate_decryption(
             &mut signed_txn,
@@ -2674,6 +2733,6 @@ mod tests {
             encryption_epoch,
         );
 
-        signed_txn.verify_signature().unwrap();
+        signed_txn.verify_signature().unwrap_err();
     }
 }

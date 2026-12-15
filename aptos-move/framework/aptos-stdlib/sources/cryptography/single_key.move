@@ -111,6 +111,22 @@ module aptos_std::single_key {
         }
     }
 
+    /// Returns true if the public key uses SLH-DSA-SHA2-128s.
+    public fun is_slh_dsa_sha2_128s_public_key(pk: &AnyPublicKey): bool {
+        match (pk) {
+            AnyPublicKey::SlhDsa_Sha2_128s { .. } => true,
+            _ => false
+        }
+    }
+
+    /// Returns the raw SLH-DSA-SHA2-128s public key bytes.
+    public fun slh_dsa_sha2_128s_public_key_to_bytes(pk: &AnyPublicKey): vector<u8> {
+        match (pk) {
+            AnyPublicKey::SlhDsa_Sha2_128s { pk } => slh_dsa_sha2_128s::public_key_to_bytes(pk),
+            _ => abort error::invalid_argument(E_INVALID_PUBLIC_KEY_TYPE)
+        }
+    }
+
     /// Converts an unvalidated Ed25519 public key to an AnyPublicKey.
     public fun from_ed25519_public_key_unvalidated(pk: ed25519::UnvalidatedPublicKey): AnyPublicKey {
         AnyPublicKey::Ed25519 { pk }

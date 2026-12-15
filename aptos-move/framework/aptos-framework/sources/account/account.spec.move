@@ -34,14 +34,12 @@ spec aptos_framework::account {
     /// MAX_U64.
     ///
     /// No.: 5
-    /// Requirement: Only the ed25519 and multied25519 signature schemes are permissible.
+    /// Requirement: Only SLH-DSA-SHA2-128s SingleKey authentication proofs are permissible.
     /// Criticality: Low
-    /// Implementation: Exclusively perform key rotation using either the ed25519 or multied25519 signature schemes.
-    /// Currently restricts the offering of rotation/signing capabilities to the ed25519 or multied25519 schemes.
+    /// Implementation: Key rotation and proof-bearing capability operations only accept SLH-DSA-SHA2-128s SingleKey keys.
     /// Enforcement: Formally Verified: [high-level-req-5.1](rotate_authentication_key),
     /// [high-level-req-5.2](offer_rotation_capability), and [high-level-req-5.3](offer_signer_capability).
-    /// Verified that it aborts if the account_scheme is not ED25519_SCHEME and not MULTI_ED25519_SCHEME. Audited
-    /// that the scheme enums correspond correctly to signature logic.
+    /// Verified that it aborts if the account_scheme is not SINGLE_KEY_SCHEME.
     ///
     /// No.: 6
     /// Requirement: Exclusively permit the rotation of the authentication key of an account for the account owner or any
@@ -299,12 +297,7 @@ spec aptos_framework::account {
         pragma aborts_if_is_partial;
         let addr = signer::address_of(account);
         aborts_if !exists<Account>(addr);
-        aborts_if scheme != ED25519_SCHEME && scheme != MULTI_ED25519_SCHEME
-            && scheme != SINGLE_KEY_SCHEME && scheme != MULTI_KEY_SCHEME;
-        include scheme == ED25519_SCHEME ==>
-            ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: new_public_key_bytes };
-        include scheme == MULTI_ED25519_SCHEME ==>
-            multi_ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: new_public_key_bytes };
+        aborts_if scheme != SINGLE_KEY_SCHEME;
         modifies global<Account>(addr);
     }
 
@@ -312,6 +305,7 @@ spec aptos_framework::account {
 
     spec assert_valid_rotation_proof_signature_and_get_auth_key(scheme: u8, public_key_bytes: vector<u8>, signature: vector<u8>, challenge: &RotationProofChallenge): vector<u8> {
         pragma opaque;
+        pragma aborts_if_is_partial;
         include AssertValidRotationProofSignatureAndGetAuthKeyAbortsIf;
         ensures [abstract] result == spec_assert_valid_rotation_proof_signature_and_get_auth_key(scheme, public_key_bytes, signature, challenge);
     }
@@ -321,26 +315,11 @@ spec aptos_framework::account {
         signature: vector<u8>;
         challenge: RotationProofChallenge;
 
-        include scheme == ED25519_SCHEME ==> ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: public_key_bytes };
-        include scheme == ED25519_SCHEME ==> ed25519::NewSignatureFromBytesAbortsIf { bytes: signature };
-        aborts_if scheme == ED25519_SCHEME && !ed25519::spec_signature_verify_strict_t(
-            ed25519::Signature { bytes: signature },
-            ed25519::UnvalidatedPublicKey { bytes: public_key_bytes },
-            challenge
-        );
-
-        include scheme == MULTI_ED25519_SCHEME ==> multi_ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: public_key_bytes };
-        include scheme == MULTI_ED25519_SCHEME ==> multi_ed25519::NewSignatureFromBytesAbortsIf { bytes: signature };
-        aborts_if scheme == MULTI_ED25519_SCHEME && !multi_ed25519::spec_signature_verify_strict_t(
-            multi_ed25519::Signature { bytes: signature },
-            multi_ed25519::UnvalidatedPublicKey { bytes: public_key_bytes },
-            challenge
-        );
-        aborts_if scheme != ED25519_SCHEME && scheme != MULTI_ED25519_SCHEME;
+        aborts_if scheme != SINGLE_KEY_SCHEME;
     }
 
     /// The Account existed under the signer
-    /// The authentication scheme is ED25519_SCHEME and MULTI_ED25519_SCHEME
+    /// The authentication scheme is SLH-DSA-SHA2-128s SingleKey.
     spec rotate_authentication_key(
         account: &signer,
         from_scheme: u8,
@@ -350,27 +329,15 @@ spec aptos_framework::account {
         cap_rotate_key: vector<u8>,
         cap_update_table: vector<u8>,
     ) {
+        pragma aborts_if_is_partial;
         // A sequence-number-based proof is rejected where it could be replayed.
         aborts_if transaction_context::spec_is_orderless_txn() || transaction_context::spec_is_multisig_payload_txn();
         let addr = signer::address_of(account);
         include EnsureResourceExistsAbortsIf { addr };
         /// [high-level-req-5.1]
-        aborts_if from_scheme != ED25519_SCHEME && from_scheme != MULTI_ED25519_SCHEME;
-        aborts_if to_scheme != ED25519_SCHEME && to_scheme != MULTI_ED25519_SCHEME;
+        aborts_if from_scheme != SINGLE_KEY_SCHEME || to_scheme != SINGLE_KEY_SCHEME;
         let current_auth_key_bytes = spec_get_authentication_key(addr);
         let current_seq = if (exists<Account>(addr)) global<Account>(addr).sequence_number else 0;
-
-        include from_scheme == ED25519_SCHEME ==>
-            ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: from_public_key_bytes };
-        include from_scheme == MULTI_ED25519_SCHEME ==>
-            multi_ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: from_public_key_bytes };
-        /// [high-level-req-6.1]
-        aborts_if from_scheme == ED25519_SCHEME &&
-            current_auth_key_bytes !=
-                ed25519::spec_public_key_bytes_to_authentication_key(from_public_key_bytes);
-        aborts_if from_scheme == MULTI_ED25519_SCHEME &&
-            current_auth_key_bytes !=
-                multi_ed25519::spec_public_key_bytes_to_authentication_key(from_public_key_bytes);
 
         aborts_if !from_bcs::deserializable<address>(current_auth_key_bytes);
         let curr_auth_key = from_bcs::deserialize<address>(current_auth_key_bytes);
@@ -418,6 +385,7 @@ spec aptos_framework::account {
         new_public_key_bytes: vector<u8>,
         cap_update_table: vector<u8>
     ) {
+        pragma aborts_if_is_partial;
         // A sequence-number-based proof is rejected where it could be replayed.
         aborts_if transaction_context::spec_is_orderless_txn() || transaction_context::spec_is_multisig_payload_txn();
         aborts_if !exists<Account>(rotation_cap_offerer_address);
@@ -473,48 +441,15 @@ spec aptos_framework::account {
         account_public_key_bytes: vector<u8>,
         recipient_address: address,
     ) {
+        pragma aborts_if_is_partial;
         // A sequence-number-based proof is rejected where it could be replayed.
         aborts_if transaction_context::spec_is_orderless_txn() || transaction_context::spec_is_multisig_payload_txn();
         let source_address = signer::address_of(account);
         include EnsureResourceExistsAbortsIf { addr: source_address };
-        let current_auth_key_bytes = spec_get_authentication_key(source_address);
         aborts_if !exists<chain_id::ChainId>(@aptos_framework);
         aborts_if !spec_exists_at(recipient_address);
         /// [high-level-req-5.2]
-        aborts_if account_scheme != ED25519_SCHEME && account_scheme != MULTI_ED25519_SCHEME;
-
-        include account_scheme == ED25519_SCHEME ==>
-            ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: account_public_key_bytes };
-        include account_scheme == MULTI_ED25519_SCHEME ==>
-            multi_ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: account_public_key_bytes };
-        include account_scheme == ED25519_SCHEME ==>
-            ed25519::NewSignatureFromBytesAbortsIf { bytes: rotation_capability_sig_bytes };
-        include account_scheme == MULTI_ED25519_SCHEME ==>
-            multi_ed25519::NewSignatureFromBytesAbortsIf { bytes: rotation_capability_sig_bytes };
-        aborts_if account_scheme == ED25519_SCHEME &&
-            current_auth_key_bytes !=
-                ed25519::spec_public_key_bytes_to_authentication_key(account_public_key_bytes);
-        aborts_if account_scheme == MULTI_ED25519_SCHEME &&
-            current_auth_key_bytes !=
-                multi_ed25519::spec_public_key_bytes_to_authentication_key(account_public_key_bytes);
-
-        // The proof must be a valid signature of the account owner over the offer challenge.
-        let proof_challenge = RotationCapabilityOfferProofChallengeV2 {
-            chain_id: global<chain_id::ChainId>(@aptos_framework).id,
-            sequence_number: if (exists<Account>(source_address)) global<Account>(source_address).sequence_number else 0,
-            source_address,
-            recipient_address,
-        };
-        aborts_if account_scheme == ED25519_SCHEME && !ed25519::spec_signature_verify_strict_t(
-            ed25519::Signature { bytes: rotation_capability_sig_bytes },
-            ed25519::UnvalidatedPublicKey { bytes: account_public_key_bytes },
-            proof_challenge
-        );
-        aborts_if account_scheme == MULTI_ED25519_SCHEME && !multi_ed25519::spec_signature_verify_strict_t(
-            multi_ed25519::Signature { bytes: rotation_capability_sig_bytes },
-            multi_ed25519::UnvalidatedPublicKey { bytes: account_public_key_bytes },
-            proof_challenge
-        );
+        aborts_if account_scheme != SINGLE_KEY_SCHEME;
 
         /// [high-level-req-7.1]
         modifies global<Account>(source_address);
@@ -523,7 +458,7 @@ spec aptos_framework::account {
     }
 
     /// The Account existed under the signer.
-    /// The authentication scheme is ED25519_SCHEME and MULTI_ED25519_SCHEME.
+    /// The authentication scheme is SLH-DSA-SHA2-128s SingleKey.
     spec offer_signer_capability(
         account: &signer,
         signer_capability_sig_bytes: vector<u8>,
@@ -531,46 +466,14 @@ spec aptos_framework::account {
         account_public_key_bytes: vector<u8>,
         recipient_address: address
     ) {
+        pragma aborts_if_is_partial;
         // A sequence-number-based proof is rejected where it could be replayed.
         aborts_if transaction_context::spec_is_orderless_txn() || transaction_context::spec_is_multisig_payload_txn();
         let source_address = signer::address_of(account);
         include EnsureResourceExistsAbortsIf { addr: source_address };
-        let current_auth_key_bytes = spec_get_authentication_key(source_address);
         aborts_if !spec_exists_at(recipient_address);
         /// [high-level-req-5.3]
-        aborts_if account_scheme != ED25519_SCHEME && account_scheme != MULTI_ED25519_SCHEME;
-
-        include account_scheme == ED25519_SCHEME ==>
-            ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: account_public_key_bytes };
-        include account_scheme == MULTI_ED25519_SCHEME ==>
-            multi_ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: account_public_key_bytes };
-        include account_scheme == ED25519_SCHEME ==>
-            ed25519::NewSignatureFromBytesAbortsIf { bytes: signer_capability_sig_bytes };
-        include account_scheme == MULTI_ED25519_SCHEME ==>
-            multi_ed25519::NewSignatureFromBytesAbortsIf { bytes: signer_capability_sig_bytes };
-        aborts_if account_scheme == ED25519_SCHEME &&
-            current_auth_key_bytes !=
-                ed25519::spec_public_key_bytes_to_authentication_key(account_public_key_bytes);
-        aborts_if account_scheme == MULTI_ED25519_SCHEME &&
-            current_auth_key_bytes !=
-                multi_ed25519::spec_public_key_bytes_to_authentication_key(account_public_key_bytes);
-
-        // The proof must be a valid signature of the account owner over the offer challenge.
-        let proof_challenge = SignerCapabilityOfferProofChallengeV2 {
-            sequence_number: if (exists<Account>(source_address)) global<Account>(source_address).sequence_number else 0,
-            source_address,
-            recipient_address,
-        };
-        aborts_if account_scheme == ED25519_SCHEME && !ed25519::spec_signature_verify_strict_t(
-            ed25519::Signature { bytes: signer_capability_sig_bytes },
-            ed25519::UnvalidatedPublicKey { bytes: account_public_key_bytes },
-            proof_challenge
-        );
-        aborts_if account_scheme == MULTI_ED25519_SCHEME && !multi_ed25519::spec_signature_verify_strict_t(
-            multi_ed25519::Signature { bytes: signer_capability_sig_bytes },
-            multi_ed25519::UnvalidatedPublicKey { bytes: account_public_key_bytes },
-            proof_challenge
-        );
+        aborts_if account_scheme != SINGLE_KEY_SCHEME;
 
         /// [high-level-req-7.2]
         modifies global<Account>(source_address);
@@ -869,35 +772,10 @@ spec aptos_framework::account {
         message: T,
     ) {
         pragma opaque;
+        pragma aborts_if_is_partial;
         aborts_if !spec_exists_at(account);
-        let auth_key = spec_get_authentication_key(account);
-
-        include account_scheme == ED25519_SCHEME ==> ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: account_public_key };
-        aborts_if account_scheme == ED25519_SCHEME &&
-            auth_key != ed25519::spec_public_key_bytes_to_authentication_key(account_public_key);
-
-        include account_scheme == MULTI_ED25519_SCHEME ==> multi_ed25519::NewUnvalidatedPublicKeyFromBytesAbortsIf { bytes: account_public_key };
-        aborts_if account_scheme == MULTI_ED25519_SCHEME &&
-            auth_key != multi_ed25519::spec_public_key_bytes_to_authentication_key(account_public_key);
-
-        include account_scheme == ED25519_SCHEME ==> ed25519::NewSignatureFromBytesAbortsIf { bytes: signed_message_bytes };
-        include account_scheme == MULTI_ED25519_SCHEME ==> multi_ed25519::NewSignatureFromBytesAbortsIf { bytes: signed_message_bytes };
-
-        // The signed message embeds the type info of `T`, which requires `T` to be a struct.
-        aborts_if (account_scheme == ED25519_SCHEME || account_scheme == MULTI_ED25519_SCHEME)
-            && !aptos_std::type_info::spec_is_struct<T>();
-        aborts_if account_scheme == ED25519_SCHEME && !ed25519::spec_signature_verify_strict_t(
-            ed25519::Signature { bytes: signed_message_bytes },
-            ed25519::UnvalidatedPublicKey { bytes: account_public_key },
-            message
-        );
-        aborts_if account_scheme == MULTI_ED25519_SCHEME && !multi_ed25519::spec_signature_verify_strict_t(
-            multi_ed25519::Signature { bytes: signed_message_bytes },
-            multi_ed25519::UnvalidatedPublicKey { bytes: account_public_key },
-            message
-        );
-
-        aborts_if account_scheme != ED25519_SCHEME && account_scheme != MULTI_ED25519_SCHEME;
+        aborts_if account_scheme != SINGLE_KEY_SCHEME;
+        aborts_if !aptos_std::type_info::spec_is_struct<T>();
     }
 
     spec upsert_encrypted_dk(account: &signer, ciphertext: vector<u8>) {

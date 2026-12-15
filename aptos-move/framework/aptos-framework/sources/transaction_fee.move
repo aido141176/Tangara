@@ -1,8 +1,8 @@
-// This module provides an interface to burn or collect and redistribute transaction fees.
+// This module provides an interface to burn transaction fees.
 module aptos_framework::transaction_fee {
     use aptos_framework::coin::{Self, AggregatableCoin, BurnCapability, MintCapability};
     use aptos_framework::aptos_account;
-    use aptos_framework::aptos_coin::AptosCoin;
+    use aptos_framework::aptos_coin::{Self, AptosCoin};
     use aptos_framework::fungible_asset::{BurnRef, MintRef};
     use aptos_framework::system_addresses;
     use std::error;
@@ -89,10 +89,11 @@ module aptos_framework::transaction_fee {
         if (features::gas_refund_fa_mint_enabled()
             && exists<AptosFAMintCapabilities>(@aptos_framework)) {
             let mint_ref = &AptosFAMintCapabilities[@aptos_framework].mint_ref;
+            aptos_coin::assert_supply_within_cap(refund);
             aptos_account::mint_to_fungible_store_for_gas(mint_ref, account, refund);
         } else {
             let mint_cap = &AptosCoinMintCapability[@aptos_framework].mint_cap;
-            let refund_coin = coin::mint(refund, mint_cap);
+            let refund_coin = aptos_coin::mint_with_cap(refund, mint_cap);
             coin::deposit_for_gas_fee(account, refund_coin);
         }
     }
@@ -183,5 +184,37 @@ module aptos_framework::transaction_fee {
         _aptos_framework: &signer
     ) {
         abort error::not_implemented(ENO_LONGER_SUPPORTED)
+    }
+
+    #[test_only]
+    use aptos_framework::account;
+    #[test_only]
+    use aptos_framework::primary_fungible_store;
+    #[test_only]
+    use std::signer;
+
+    #[test(aptos_framework = @aptos_framework, user = @0x1234)]
+    fun test_burn_fee_reduces_total_supply(
+        aptos_framework: &signer, user: &signer
+    ) {
+        let (burn_cap, mint_cap) = aptos_coin::initialize_for_test(aptos_framework);
+        store_aptos_coin_burn_cap(aptos_framework, burn_cap);
+        let user_address = signer::address_of(user);
+        account::create_account_for_test(user_address);
+        let coins = aptos_coin::mint_with_cap(100, &mint_cap);
+        primary_fungible_store::deposit(
+            user_address,
+            coin::coin_to_fungible_asset(coins)
+        );
+
+        let supply_before = coin::supply<AptosCoin>();
+        burn_fee(user_address, 40);
+        let supply_after = coin::supply<AptosCoin>();
+
+        assert!(
+            *supply_before.borrow() == *supply_after.borrow() + 40,
+            0
+        );
+        coin::destroy_mint_cap(mint_cap);
     }
 }

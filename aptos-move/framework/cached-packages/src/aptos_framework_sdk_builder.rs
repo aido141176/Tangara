@@ -51,7 +51,7 @@ pub enum EntryFunctionCall {
     /// We prevent such attacks by asking for this extra signature authorizing the key rotation.
     ///
     /// @param rotation_capability_sig_bytes is the signature by the account owner's key on `RotationCapabilityOfferProofChallengeV2`.
-    /// @param account_scheme is the scheme of the account (ed25519 or multi_ed25519).
+    /// @param account_scheme must be SINGLE_KEY_SCHEME with an SLH-DSA-SHA2-128s public key.
     /// @param account_public_key_bytes is the public key of the account owner.
     /// @param recipient_address is the address of the recipient of the rotation capability - note that if there's an existing rotation capability
     /// offer, calling this function will replace the previous `recipient_address` upon successful verification.
@@ -65,7 +65,7 @@ pub enum EntryFunctionCall {
     /// Offers signer capability on behalf of `account` to the account at address `recipient_address`.
     /// An account can delegate its signer capability to only one other address at one time.
     /// `signer_capability_key_bytes` is the `SignerCapabilityOfferProofChallengeV2` signed by the account owner's key
-    /// `account_scheme` is the scheme of the account (ed25519 or multi_ed25519).
+    /// `account_scheme` must be SINGLE_KEY_SCHEME with an SLH-DSA-SHA2-128s public key.
     /// `account_public_key_bytes` is the public key of the account owner.
     /// `recipient_address` is the address of the recipient of the signer capability - note that if there's an existing
     /// `recipient_address` in the account owner's `SignerCapabilityOffer`, this will replace the
@@ -95,7 +95,7 @@ pub enum EntryFunctionCall {
         to_be_revoked_address: AccountAddress,
     },
 
-    /// Generic authentication key rotation function that allows the user to rotate their authentication key from any scheme to any scheme.
+    /// Rotates an account from one SLH-DSA SingleKey to another after proving ownership of both keys.
     /// To authorize the rotation, we need two signatures:
     /// - the first signature `cap_rotate_key` refers to the signature by the account owner's current key on a valid `RotationProofChallenge`,
     /// demonstrating that the user intends to and has the capability to rotate the authentication key of this account;
@@ -104,7 +104,7 @@ pub enum EntryFunctionCall {
     /// `OriginatingAddress` map with the new address mapping `<new_address, originating_address>`.
     /// To verify these two signatures, we need their corresponding public key and public key scheme: we use `from_scheme` and `from_public_key_bytes`
     /// to verify `cap_rotate_key`, and `to_scheme` and `to_public_key_bytes` to verify `cap_update_table`.
-    /// A scheme of 0 refers to an Ed25519 key and a scheme of 1 refers to Multi-Ed25519 keys.
+    /// Both schemes must be SINGLE_KEY_SCHEME and both public keys must wrap SLH-DSA-SHA2-128s.
     /// `originating address` refers to an account's original/first address.
     ///
     /// Here is an example attack if we don't ask for the second signature `cap_update_table`:
@@ -130,18 +130,6 @@ pub enum EntryFunctionCall {
         to_public_key_bytes: Vec<u8>,
         cap_rotate_key: Vec<u8>,
         cap_update_table: Vec<u8>,
-    },
-
-    /// Private entry function for key rotation that allows the signer to update their authentication key.
-    /// Note that this does not update the `OriginatingAddress` table because the `new_auth_key` is not "verified": it
-    /// does not come with a proof-of-knowledge of the underlying SK. Nonetheless, we need this functionality due to
-    /// the introduction of non-standard key algorithms, such as passkeys, which cannot produce proofs-of-knowledge in
-    /// the format expected in `rotate_authentication_key`.
-    ///
-    /// If you'd like to followup with updating the `OriginatingAddress` table, you can call
-    /// `set_originating_address()`.
-    AccountRotateAuthenticationKeyCall {
-        new_auth_key: Vec<u8>,
     },
 
     /// Private entry function for key rotation that allows the signer to update their authentication key from a given public key.
@@ -184,38 +172,18 @@ pub enum EntryFunctionCall {
     /// Wallets using this function must be careful to only call this using a `dk_ciphertext` produced from its own
     /// keyless Ed25519 backup key flow under the user-controlled `backup_public_key`.
     AccountUpsertEd25519BackupKeyAndEncryptDk {
-        keyless_public_key: Vec<u8>,
-        backup_public_key: Vec<u8>,
-        backup_key_proof: Vec<u8>,
-        dk_ciphertext: Vec<u8>,
+        _keyless_public_key: Vec<u8>,
+        _backup_public_key: Vec<u8>,
+        _backup_key_proof: Vec<u8>,
+        _dk_ciphertext: Vec<u8>,
     },
 
-    /// Upserts an Ed25519 backup key to an account that has a keyless public key as its original public key by converting the account's authentication key
-    /// to a multi-key of the original keyless public key and the new backup key that requires 1 signature from either key to authenticate.
-    /// This function takes the account's original keyless public key and a Ed25519 backup public key and rotates the account's authentication key to a multi-key of
-    /// the original keyless public key and the new backup key that requires 1 signature from either key to authenticate.
-    ///
-    /// Note: This function emits a `KeyRotationToMultiPublicKey` event marking both keys as verified since the keyless public key
-    /// is the original public key of the account and the new backup key has been validated via verifying the challenge signed by the new backup key.
-    ///
-    /// # Arguments
-    /// * `account` - The signer representing the keyless account
-    /// * `keyless_public_key` - The original keyless public key of the account (wrapped in an AnyPublicKey)
-    /// * `backup_public_key` - The Ed25519 public key to add as a backup
-    /// * `backup_key_proof` - A signature from the backup key proving ownership
-    ///
-    /// # Aborts
-    /// * If the any of inputs deserialize incorrectly
-    /// * If the provided public key is not a keyless public key
-    /// * If the keyless public key is not the original public key of the account
-    /// * If the backup key proof signature is invalid
-    ///
-    /// # Events
-    /// * Emits a `KeyRotationToMultiPublicKey` event with the new multi-key configuration
+    /// Legacy keyless backup rotation is disabled because it produces an authenticator that is
+    /// outside the SLH-DSA-only account policy.
     AccountUpsertEd25519BackupKeyOnKeylessAccount {
-        keyless_public_key: Vec<u8>,
-        backup_public_key: Vec<u8>,
-        backup_key_proof: Vec<u8>,
+        _keyless_public_key: Vec<u8>,
+        _backup_public_key: Vec<u8>,
+        _backup_key_proof: Vec<u8>,
     },
 
     /// Add dispatchable authentication function that enables account abstraction via this function.
@@ -270,6 +238,26 @@ pub enum EntryFunctionCall {
     },
 
     AccountAbstractionRemoveDispatchableAuthenticator {},
+
+    /// Register an agent account. Both the owner and agent address must authorize registration.
+    AgentAccountRegisterAgent {
+        max_spend_per_tx: u64,
+        daily_spend_limit: u64,
+        allowed_targets: Vec<AccountAddress>,
+    },
+
+    /// Immediately disable transactions from an agent account. Revocation is permanent.
+    AgentAccountRevokeAgent {
+        agent_address: AccountAddress,
+    },
+
+    /// Update an agent's limits and module-address allowlist.
+    AgentAccountUpdateAgentLimits {
+        agent_address: AccountAddress,
+        max_spend_per_tx: u64,
+        daily_spend_limit: u64,
+        allowed_targets: Vec<AccountAddress>,
+    },
 
     /// Batch version of APT transfer.
     AptosAccountBatchTransfer {
@@ -720,7 +708,7 @@ pub enum EntryFunctionCall {
 
     /// Creates a new multisig account on top of an existing account.
     ///
-    /// This offers a migration path for an existing account with a multi-ed25519 auth key (native multisig account).
+    /// This offers a migration path for an existing account with an SLH-DSA-SHA2-128s SingleKey authenticator.
     /// In order to ensure a malicious module cannot obtain backdoor control over an existing account, a signed message
     /// with a valid signature from the account's auth key is required.
     ///
@@ -1364,9 +1352,6 @@ impl EntryFunctionCall {
                 cap_rotate_key,
                 cap_update_table,
             ),
-            AccountRotateAuthenticationKeyCall { new_auth_key } => {
-                account_rotate_authentication_key_call(new_auth_key)
-            },
             AccountRotateAuthenticationKeyFromPublicKey {
                 scheme,
                 new_public_key_bytes,
@@ -1384,24 +1369,24 @@ impl EntryFunctionCall {
             ),
             AccountSetOriginatingAddress {} => account_set_originating_address(),
             AccountUpsertEd25519BackupKeyAndEncryptDk {
-                keyless_public_key,
-                backup_public_key,
-                backup_key_proof,
-                dk_ciphertext,
+                _keyless_public_key,
+                _backup_public_key,
+                _backup_key_proof,
+                _dk_ciphertext,
             } => account_upsert_ed25519_backup_key_and_encrypt_dk(
-                keyless_public_key,
-                backup_public_key,
-                backup_key_proof,
-                dk_ciphertext,
+                _keyless_public_key,
+                _backup_public_key,
+                _backup_key_proof,
+                _dk_ciphertext,
             ),
             AccountUpsertEd25519BackupKeyOnKeylessAccount {
-                keyless_public_key,
-                backup_public_key,
-                backup_key_proof,
+                _keyless_public_key,
+                _backup_public_key,
+                _backup_key_proof,
             } => account_upsert_ed25519_backup_key_on_keyless_account(
-                keyless_public_key,
-                backup_public_key,
-                backup_key_proof,
+                _keyless_public_key,
+                _backup_public_key,
+                _backup_key_proof,
             ),
             AccountAbstractionAddAuthenticationFunction {
                 module_address,
@@ -1453,6 +1438,23 @@ impl EntryFunctionCall {
             AccountAbstractionRemoveDispatchableAuthenticator {} => {
                 account_abstraction_remove_dispatchable_authenticator()
             },
+            AgentAccountRegisterAgent {
+                max_spend_per_tx,
+                daily_spend_limit,
+                allowed_targets,
+            } => agent_account_register_agent(max_spend_per_tx, daily_spend_limit, allowed_targets),
+            AgentAccountRevokeAgent { agent_address } => agent_account_revoke_agent(agent_address),
+            AgentAccountUpdateAgentLimits {
+                agent_address,
+                max_spend_per_tx,
+                daily_spend_limit,
+                allowed_targets,
+            } => agent_account_update_agent_limits(
+                agent_address,
+                max_spend_per_tx,
+                daily_spend_limit,
+                allowed_targets,
+            ),
             AptosAccountBatchTransfer {
                 recipients,
                 amounts,
@@ -2095,7 +2097,7 @@ impl EntryFunctionCall {
 /// We prevent such attacks by asking for this extra signature authorizing the key rotation.
 ///
 /// @param rotation_capability_sig_bytes is the signature by the account owner's key on `RotationCapabilityOfferProofChallengeV2`.
-/// @param account_scheme is the scheme of the account (ed25519 or multi_ed25519).
+/// @param account_scheme must be SINGLE_KEY_SCHEME with an SLH-DSA-SHA2-128s public key.
 /// @param account_public_key_bytes is the public key of the account owner.
 /// @param recipient_address is the address of the recipient of the rotation capability - note that if there's an existing rotation capability
 /// offer, calling this function will replace the previous `recipient_address` upon successful verification.
@@ -2127,7 +2129,7 @@ pub fn account_offer_rotation_capability(
 /// Offers signer capability on behalf of `account` to the account at address `recipient_address`.
 /// An account can delegate its signer capability to only one other address at one time.
 /// `signer_capability_key_bytes` is the `SignerCapabilityOfferProofChallengeV2` signed by the account owner's key
-/// `account_scheme` is the scheme of the account (ed25519 or multi_ed25519).
+/// `account_scheme` must be SINGLE_KEY_SCHEME with an SLH-DSA-SHA2-128s public key.
 /// `account_public_key_bytes` is the public key of the account owner.
 /// `recipient_address` is the address of the recipient of the signer capability - note that if there's an existing
 /// `recipient_address` in the account owner's `SignerCapabilityOffer`, this will replace the
@@ -2227,7 +2229,7 @@ pub fn account_revoke_signer_capability(
     ))
 }
 
-/// Generic authentication key rotation function that allows the user to rotate their authentication key from any scheme to any scheme.
+/// Rotates an account from one SLH-DSA SingleKey to another after proving ownership of both keys.
 /// To authorize the rotation, we need two signatures:
 /// - the first signature `cap_rotate_key` refers to the signature by the account owner's current key on a valid `RotationProofChallenge`,
 /// demonstrating that the user intends to and has the capability to rotate the authentication key of this account;
@@ -2236,7 +2238,7 @@ pub fn account_revoke_signer_capability(
 /// `OriginatingAddress` map with the new address mapping `<new_address, originating_address>`.
 /// To verify these two signatures, we need their corresponding public key and public key scheme: we use `from_scheme` and `from_public_key_bytes`
 /// to verify `cap_rotate_key`, and `to_scheme` and `to_public_key_bytes` to verify `cap_update_table`.
-/// A scheme of 0 refers to an Ed25519 key and a scheme of 1 refers to Multi-Ed25519 keys.
+/// Both schemes must be SINGLE_KEY_SCHEME and both public keys must wrap SLH-DSA-SHA2-128s.
 /// `originating address` refers to an account's original/first address.
 ///
 /// Here is an example attack if we don't ask for the second signature `cap_update_table`:
@@ -2281,29 +2283,6 @@ pub fn account_rotate_authentication_key(
             bcs::to_bytes(&cap_rotate_key).unwrap(),
             bcs::to_bytes(&cap_update_table).unwrap(),
         ],
-    ))
-}
-
-/// Private entry function for key rotation that allows the signer to update their authentication key.
-/// Note that this does not update the `OriginatingAddress` table because the `new_auth_key` is not "verified": it
-/// does not come with a proof-of-knowledge of the underlying SK. Nonetheless, we need this functionality due to
-/// the introduction of non-standard key algorithms, such as passkeys, which cannot produce proofs-of-knowledge in
-/// the format expected in `rotate_authentication_key`.
-///
-/// If you'd like to followup with updating the `OriginatingAddress` table, you can call
-/// `set_originating_address()`.
-pub fn account_rotate_authentication_key_call(new_auth_key: Vec<u8>) -> TransactionPayload {
-    TransactionPayload::EntryFunction(EntryFunction::new(
-        ModuleId::new(
-            AccountAddress::new([
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 1,
-            ]),
-            ident_str!("account").to_owned(),
-        ),
-        ident_str!("rotate_authentication_key_call").to_owned(),
-        vec![],
-        vec![bcs::to_bytes(&new_auth_key).unwrap()],
     ))
 }
 
@@ -2394,10 +2373,10 @@ pub fn account_set_originating_address() -> TransactionPayload {
 /// Wallets using this function must be careful to only call this using a `dk_ciphertext` produced from its own
 /// keyless Ed25519 backup key flow under the user-controlled `backup_public_key`.
 pub fn account_upsert_ed25519_backup_key_and_encrypt_dk(
-    keyless_public_key: Vec<u8>,
-    backup_public_key: Vec<u8>,
-    backup_key_proof: Vec<u8>,
-    dk_ciphertext: Vec<u8>,
+    _keyless_public_key: Vec<u8>,
+    _backup_public_key: Vec<u8>,
+    _backup_key_proof: Vec<u8>,
+    _dk_ciphertext: Vec<u8>,
 ) -> TransactionPayload {
     TransactionPayload::EntryFunction(EntryFunction::new(
         ModuleId::new(
@@ -2410,40 +2389,20 @@ pub fn account_upsert_ed25519_backup_key_and_encrypt_dk(
         ident_str!("upsert_ed25519_backup_key_and_encrypt_dk").to_owned(),
         vec![],
         vec![
-            bcs::to_bytes(&keyless_public_key).unwrap(),
-            bcs::to_bytes(&backup_public_key).unwrap(),
-            bcs::to_bytes(&backup_key_proof).unwrap(),
-            bcs::to_bytes(&dk_ciphertext).unwrap(),
+            bcs::to_bytes(&_keyless_public_key).unwrap(),
+            bcs::to_bytes(&_backup_public_key).unwrap(),
+            bcs::to_bytes(&_backup_key_proof).unwrap(),
+            bcs::to_bytes(&_dk_ciphertext).unwrap(),
         ],
     ))
 }
 
-/// Upserts an Ed25519 backup key to an account that has a keyless public key as its original public key by converting the account's authentication key
-/// to a multi-key of the original keyless public key and the new backup key that requires 1 signature from either key to authenticate.
-/// This function takes the account's original keyless public key and a Ed25519 backup public key and rotates the account's authentication key to a multi-key of
-/// the original keyless public key and the new backup key that requires 1 signature from either key to authenticate.
-///
-/// Note: This function emits a `KeyRotationToMultiPublicKey` event marking both keys as verified since the keyless public key
-/// is the original public key of the account and the new backup key has been validated via verifying the challenge signed by the new backup key.
-///
-/// # Arguments
-/// * `account` - The signer representing the keyless account
-/// * `keyless_public_key` - The original keyless public key of the account (wrapped in an AnyPublicKey)
-/// * `backup_public_key` - The Ed25519 public key to add as a backup
-/// * `backup_key_proof` - A signature from the backup key proving ownership
-///
-/// # Aborts
-/// * If the any of inputs deserialize incorrectly
-/// * If the provided public key is not a keyless public key
-/// * If the keyless public key is not the original public key of the account
-/// * If the backup key proof signature is invalid
-///
-/// # Events
-/// * Emits a `KeyRotationToMultiPublicKey` event with the new multi-key configuration
+/// Legacy keyless backup rotation is disabled because it produces an authenticator that is
+/// outside the SLH-DSA-only account policy.
 pub fn account_upsert_ed25519_backup_key_on_keyless_account(
-    keyless_public_key: Vec<u8>,
-    backup_public_key: Vec<u8>,
-    backup_key_proof: Vec<u8>,
+    _keyless_public_key: Vec<u8>,
+    _backup_public_key: Vec<u8>,
+    _backup_key_proof: Vec<u8>,
 ) -> TransactionPayload {
     TransactionPayload::EntryFunction(EntryFunction::new(
         ModuleId::new(
@@ -2456,9 +2415,9 @@ pub fn account_upsert_ed25519_backup_key_on_keyless_account(
         ident_str!("upsert_ed25519_backup_key_on_keyless_account").to_owned(),
         vec![],
         vec![
-            bcs::to_bytes(&keyless_public_key).unwrap(),
-            bcs::to_bytes(&backup_public_key).unwrap(),
-            bcs::to_bytes(&backup_key_proof).unwrap(),
+            bcs::to_bytes(&_keyless_public_key).unwrap(),
+            bcs::to_bytes(&_backup_public_key).unwrap(),
+            bcs::to_bytes(&_backup_key_proof).unwrap(),
         ],
     ))
 }
@@ -2637,6 +2596,72 @@ pub fn account_abstraction_remove_dispatchable_authenticator() -> TransactionPay
         ident_str!("remove_dispatchable_authenticator").to_owned(),
         vec![],
         vec![],
+    ))
+}
+
+/// Register an agent account. Both the owner and agent address must authorize registration.
+pub fn agent_account_register_agent(
+    max_spend_per_tx: u64,
+    daily_spend_limit: u64,
+    allowed_targets: Vec<AccountAddress>,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("agent_account").to_owned(),
+        ),
+        ident_str!("register_agent").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&max_spend_per_tx).unwrap(),
+            bcs::to_bytes(&daily_spend_limit).unwrap(),
+            bcs::to_bytes(&allowed_targets).unwrap(),
+        ],
+    ))
+}
+
+/// Immediately disable transactions from an agent account. Revocation is permanent.
+pub fn agent_account_revoke_agent(agent_address: AccountAddress) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("agent_account").to_owned(),
+        ),
+        ident_str!("revoke_agent").to_owned(),
+        vec![],
+        vec![bcs::to_bytes(&agent_address).unwrap()],
+    ))
+}
+
+/// Update an agent's limits and module-address allowlist.
+pub fn agent_account_update_agent_limits(
+    agent_address: AccountAddress,
+    max_spend_per_tx: u64,
+    daily_spend_limit: u64,
+    allowed_targets: Vec<AccountAddress>,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("agent_account").to_owned(),
+        ),
+        ident_str!("update_agent_limits").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&agent_address).unwrap(),
+            bcs::to_bytes(&max_spend_per_tx).unwrap(),
+            bcs::to_bytes(&daily_spend_limit).unwrap(),
+            bcs::to_bytes(&allowed_targets).unwrap(),
+        ],
     ))
 }
 
@@ -3916,7 +3941,7 @@ pub fn multisig_account_create_transaction_with_hash(
 
 /// Creates a new multisig account on top of an existing account.
 ///
-/// This offers a migration path for an existing account with a multi-ed25519 auth key (native multisig account).
+/// This offers a migration path for an existing account with an SLH-DSA-SHA2-128s SingleKey authenticator.
 /// In order to ensure a malicious module cannot obtain backdoor control over an existing account, a signed message
 /// with a valid signature from the account's auth key is required.
 ///
@@ -5843,18 +5868,6 @@ mod decoder {
         }
     }
 
-    pub fn account_rotate_authentication_key_call(
-        payload: &TransactionPayload,
-    ) -> Option<EntryFunctionCall> {
-        if let TransactionPayload::EntryFunction(script) = payload {
-            Some(EntryFunctionCall::AccountRotateAuthenticationKeyCall {
-                new_auth_key: bcs::from_bytes(script.args().get(0)?).ok()?,
-            })
-        } else {
-            None
-        }
-    }
-
     pub fn account_rotate_authentication_key_from_public_key(
         payload: &TransactionPayload,
     ) -> Option<EntryFunctionCall> {
@@ -5903,10 +5916,10 @@ mod decoder {
         if let TransactionPayload::EntryFunction(script) = payload {
             Some(
                 EntryFunctionCall::AccountUpsertEd25519BackupKeyAndEncryptDk {
-                    keyless_public_key: bcs::from_bytes(script.args().get(0)?).ok()?,
-                    backup_public_key: bcs::from_bytes(script.args().get(1)?).ok()?,
-                    backup_key_proof: bcs::from_bytes(script.args().get(2)?).ok()?,
-                    dk_ciphertext: bcs::from_bytes(script.args().get(3)?).ok()?,
+                    _keyless_public_key: bcs::from_bytes(script.args().get(0)?).ok()?,
+                    _backup_public_key: bcs::from_bytes(script.args().get(1)?).ok()?,
+                    _backup_key_proof: bcs::from_bytes(script.args().get(2)?).ok()?,
+                    _dk_ciphertext: bcs::from_bytes(script.args().get(3)?).ok()?,
                 },
             )
         } else {
@@ -5920,9 +5933,9 @@ mod decoder {
         if let TransactionPayload::EntryFunction(script) = payload {
             Some(
                 EntryFunctionCall::AccountUpsertEd25519BackupKeyOnKeylessAccount {
-                    keyless_public_key: bcs::from_bytes(script.args().get(0)?).ok()?,
-                    backup_public_key: bcs::from_bytes(script.args().get(1)?).ok()?,
-                    backup_key_proof: bcs::from_bytes(script.args().get(2)?).ok()?,
+                    _keyless_public_key: bcs::from_bytes(script.args().get(0)?).ok()?,
+                    _backup_public_key: bcs::from_bytes(script.args().get(1)?).ok()?,
+                    _backup_key_proof: bcs::from_bytes(script.args().get(2)?).ok()?,
                 },
             )
         } else {
@@ -6035,6 +6048,43 @@ mod decoder {
     ) -> Option<EntryFunctionCall> {
         if let TransactionPayload::EntryFunction(_script) = payload {
             Some(EntryFunctionCall::AccountAbstractionRemoveDispatchableAuthenticator {})
+        } else {
+            None
+        }
+    }
+
+    pub fn agent_account_register_agent(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::AgentAccountRegisterAgent {
+                max_spend_per_tx: bcs::from_bytes(script.args().get(0)?).ok()?,
+                daily_spend_limit: bcs::from_bytes(script.args().get(1)?).ok()?,
+                allowed_targets: bcs::from_bytes(script.args().get(2)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn agent_account_revoke_agent(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::AgentAccountRevokeAgent {
+                agent_address: bcs::from_bytes(script.args().get(0)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn agent_account_update_agent_limits(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::AgentAccountUpdateAgentLimits {
+                agent_address: bcs::from_bytes(script.args().get(0)?).ok()?,
+                max_spend_per_tx: bcs::from_bytes(script.args().get(1)?).ok()?,
+                daily_spend_limit: bcs::from_bytes(script.args().get(2)?).ok()?,
+                allowed_targets: bcs::from_bytes(script.args().get(3)?).ok()?,
+            })
         } else {
             None
         }
@@ -7879,10 +7929,6 @@ static SCRIPT_FUNCTION_DECODER_MAP: once_cell::sync::Lazy<EntryFunctionDecoderMa
             Box::new(decoder::account_rotate_authentication_key),
         );
         map.insert(
-            "account_rotate_authentication_key_call".to_string(),
-            Box::new(decoder::account_rotate_authentication_key_call),
-        );
-        map.insert(
             "account_rotate_authentication_key_from_public_key".to_string(),
             Box::new(decoder::account_rotate_authentication_key_from_public_key),
         );
@@ -7933,6 +7979,18 @@ static SCRIPT_FUNCTION_DECODER_MAP: once_cell::sync::Lazy<EntryFunctionDecoderMa
         map.insert(
             "account_abstraction_remove_dispatchable_authenticator".to_string(),
             Box::new(decoder::account_abstraction_remove_dispatchable_authenticator),
+        );
+        map.insert(
+            "agent_account_register_agent".to_string(),
+            Box::new(decoder::agent_account_register_agent),
+        );
+        map.insert(
+            "agent_account_revoke_agent".to_string(),
+            Box::new(decoder::agent_account_revoke_agent),
+        );
+        map.insert(
+            "agent_account_update_agent_limits".to_string(),
+            Box::new(decoder::agent_account_update_agent_limits),
         );
         map.insert(
             "aptos_account_batch_transfer".to_string(),

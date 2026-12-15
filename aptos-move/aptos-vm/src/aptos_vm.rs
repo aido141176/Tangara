@@ -3249,6 +3249,15 @@ impl AptosVM {
             self.is_simulation,
         )?;
 
+        transaction_validation::run_agent_prologue(
+            session,
+            module_storage,
+            txn_data,
+            &executable,
+            traversal_context,
+            log_context,
+        )?;
+
         if let Some(multisig_address) = extra_config.multisig_address() {
             // Once "simulation_enhancement" is enabled, the simulation path also validates the
             // multisig transaction by running the multisig prologue.

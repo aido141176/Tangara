@@ -619,7 +619,7 @@ module aptos_framework::multisig_account {
 
     /// Creates a new multisig account on top of an existing account.
     ///
-    /// This offers a migration path for an existing account with a multi-ed25519 auth key (native multisig account).
+    /// This offers a migration path for an existing account with an SLH-DSA-SHA2-128s SingleKey authenticator.
     /// In order to ensure a malicious module cannot obtain backdoor control over an existing account, a signed message
     /// with a valid signature from the account's auth key is required.
     ///
@@ -1749,7 +1749,7 @@ module aptos_framework::multisig_account {
     #[test_only]
     use aptos_std::from_bcs;
     #[test_only]
-    use aptos_std::multi_ed25519;
+    use aptos_std::single_key;
     #[test_only]
     use std::string::utf8;
     #[test_only]
@@ -1992,12 +1992,13 @@ module aptos_framework::multisig_account {
     }
 
     #[test]
-    fun test_create_multisig_account_on_top_of_existing_multi_ed25519_account()
+    fun test_create_multisig_account_on_top_of_existing_slh_dsa_account()
     {
         setup();
-        let (curr_sk, curr_pk) = multi_ed25519::generate_keys(2, 3);
-        let pk_unvalidated = multi_ed25519::public_key_to_unvalidated(&curr_pk);
-        let auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&pk_unvalidated);
+        let (curr_sk, curr_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let public_key = single_key::from_slh_dsa_sha2_128s_public_key(curr_pk);
+        let public_key_bytes = to_bytes(&public_key);
+        let auth_key = public_key.to_authentication_key();
         let multisig_address = from_bcs::to_address(auth_key);
         create_account(multisig_address);
 
@@ -2009,14 +2010,14 @@ module aptos_framework::multisig_account {
             owners: expected_owners,
             num_signatures_required: 2,
         };
-        let signed_proof = multi_ed25519::sign_struct(&curr_sk, proof);
+        let signed_proof = aptos_std::slh_dsa_sha2_128s::sign_struct(&curr_sk, proof);
         create_with_existing_account(
             multisig_address,
             expected_owners,
             2,
-            1, // MULTI_ED25519_SCHEME
-            multi_ed25519::unvalidated_public_key_to_bytes(&pk_unvalidated),
-            multi_ed25519::signature_to_bytes(&signed_proof),
+            2, // SINGLE_KEY_SCHEME
+            public_key_bytes,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&signed_proof),
             vector[],
             vector[],
         );
@@ -2053,12 +2054,13 @@ module aptos_framework::multisig_account {
     }
 
     #[test]
-    fun test_create_multisig_account_on_top_of_existing_multi_ed25519_account_and_revoke_auth_key()
+    fun test_create_multisig_account_on_top_of_existing_slh_dsa_account_and_revoke_auth_key()
     {
         setup();
-        let (curr_sk, curr_pk) = multi_ed25519::generate_keys(2, 3);
-        let pk_unvalidated = multi_ed25519::public_key_to_unvalidated(&curr_pk);
-        let auth_key = multi_ed25519::unvalidated_public_key_to_authentication_key(&pk_unvalidated);
+        let (curr_sk, curr_pk) = aptos_std::slh_dsa_sha2_128s::generate_keys();
+        let public_key = single_key::from_slh_dsa_sha2_128s_public_key(curr_pk);
+        let public_key_bytes = to_bytes(&public_key);
+        let auth_key = public_key.to_authentication_key();
         let multisig_address = from_bcs::to_address(auth_key);
         create_account(multisig_address);
 
@@ -2074,14 +2076,14 @@ module aptos_framework::multisig_account {
             owners: expected_owners,
             num_signatures_required: 2,
         };
-        let signed_proof = multi_ed25519::sign_struct(&curr_sk, proof);
+        let signed_proof = aptos_std::slh_dsa_sha2_128s::sign_struct(&curr_sk, proof);
         create_with_existing_account_and_revoke_auth_key(
             multisig_address,
             expected_owners,
             2,
-            1, // MULTI_ED25519_SCHEME
-            multi_ed25519::unvalidated_public_key_to_bytes(&pk_unvalidated),
-            multi_ed25519::signature_to_bytes(&signed_proof),
+            2, // SINGLE_KEY_SCHEME
+            public_key_bytes,
+            aptos_std::slh_dsa_sha2_128s::signature_to_bytes(&signed_proof),
             vector[],
             vector[],
         );

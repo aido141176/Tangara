@@ -7,10 +7,12 @@ module aptos_framework::aptos_coin {
     use std::vector;
     use std::option::{Self, Option};
 
-    use aptos_framework::coin::{Self, BurnCapability, MintCapability};
+    use aptos_framework::coin::{Self, BurnCapability, Coin, MintCapability};
     use aptos_framework::system_addresses;
 
     friend aptos_framework::genesis;
+    friend aptos_framework::stake;
+    friend aptos_framework::transaction_fee;
 
     /// Account does not have mint capability
     const ENO_CAPABILITIES: u64 = 1;
@@ -18,6 +20,15 @@ module aptos_framework::aptos_coin {
     const EALREADY_DELEGATED: u64 = 2;
     /// Cannot find delegation of mint capability to this account
     const EDELEGATION_NOT_FOUND: u64 = 3;
+    /// Minting would exceed the maximum AptosCoin supply.
+    const EMAX_SUPPLY_EXCEEDED: u64 = 4;
+    /// AptosCoin supply tracking must be enabled to enforce the maximum supply.
+    const ESUPPLY_NOT_TRACKED: u64 = 5;
+
+    /// Maximum AptosCoin supply: 1 billion APT with 8 decimals.
+    const MAX_APTOS_COIN_SUPPLY: u128 = 100_000_000_000_000_000;
+    /// Initial balance for core resource transactions in testnets and e2e tests.
+    const CORE_RESOURCES_INITIAL_BALANCE: u64 = 100_000_000;
 
     struct AptosCoin has key {}
 
@@ -84,10 +95,7 @@ module aptos_framework::aptos_coin {
         system_addresses::assert_aptos_framework(aptos_framework);
 
         // Mint the core resource account AptosCoin for gas so it can execute system transactions.
-        let coins = coin::mint<AptosCoin>(
-            18446744073709551615,
-            &mint_cap,
-        );
+        let coins = mint_with_cap(CORE_RESOURCES_INITIAL_BALANCE, &mint_cap);
         coin::deposit<AptosCoin>(signer::address_of(core_resources), coins);
 
         move_to(core_resources, MintCapStore { mint_cap });
@@ -109,8 +117,48 @@ module aptos_framework::aptos_coin {
         );
 
         let mint_cap = &borrow_global<MintCapStore>(account_addr).mint_cap;
-        let coins_minted = coin::mint<AptosCoin>(amount, mint_cap);
+        let coins_minted = mint_with_cap(amount, mint_cap);
         coin::deposit<AptosCoin>(dst_addr, coins_minted);
+    }
+
+    /// Mints APT only when tracked total supply remains within the hard cap.
+    public(friend) fun mint_with_cap(
+        amount: u64, mint_cap: &MintCapability<AptosCoin>
+    ): Coin<AptosCoin> {
+        assert_supply_within_cap(amount);
+        coin::mint<AptosCoin>(amount, mint_cap)
+    }
+
+    /// Mints stake rewards up to the remaining supply cap without aborting reconfiguration.
+    public(friend) fun mint_up_to_cap(
+        amount: u64, mint_cap: &MintCapability<AptosCoin>
+    ): (Coin<AptosCoin>, u64) {
+        let current_supply = tracked_supply();
+        let remaining_supply =
+            if (current_supply < MAX_APTOS_COIN_SUPPLY) {
+                (MAX_APTOS_COIN_SUPPLY - current_supply) as u64
+            } else {
+                0
+            };
+        let amount_to_mint =
+            if (amount < remaining_supply) { amount } else { remaining_supply };
+        (coin::mint<AptosCoin>(amount_to_mint, mint_cap), amount_to_mint)
+    }
+
+    /// Checks the cap before minting through a paired fungible-asset MintRef.
+    public(friend) fun assert_supply_within_cap(amount: u64) {
+        let supply = tracked_supply();
+        assert!(
+            supply <= MAX_APTOS_COIN_SUPPLY
+                && (amount as u128) <= MAX_APTOS_COIN_SUPPLY - supply,
+            error::out_of_range(EMAX_SUPPLY_EXCEEDED),
+        );
+    }
+
+    fun tracked_supply(): u128 {
+        let supply = coin::supply<AptosCoin>();
+        assert!(supply.is_some(), error::invalid_state(ESUPPLY_NOT_TRACKED));
+        *supply.borrow()
     }
 
     /// Only callable in tests and testnets where the core resources account exists.
@@ -173,7 +221,7 @@ module aptos_framework::aptos_coin {
     public fun mint_apt_fa_for_test(amount: u64): FungibleAsset acquires MintCapStore {
         ensure_initialized_with_apt_fa_metadata_for_test();
         coin::coin_to_fungible_asset(
-            coin::mint(
+            mint_with_cap(
                 amount,
                 &borrow_global<MintCapStore>(@aptos_framework).mint_cap
             )

@@ -195,6 +195,12 @@ crate::gas_schedule::macros::define_gas_parameters!(
         [ed25519_per_msg_hashing_base: InternalGasPerArg, "signature.per_msg_hashing_base", 119100],
         [ed25519_per_msg_byte_hashing: InternalGasPerByte, "signature.per_msg_byte_hashing", 2200],
 
+        [slh_dsa_verify_base: InternalGas, { RELEASE_V1_51.. => "slh_dsa.verify.base" }, 5510],
+        [slh_dsa_verify_per_pubkey_deserialize: InternalGasPerArg, { RELEASE_V1_51.. => "slh_dsa.verify.per_pubkey_deserialize" }, 1396880],
+        [slh_dsa_verify_per_sig_deserialize: InternalGasPerByte, { RELEASE_V1_51.. => "slh_dsa.verify.per_sig_deserialize" }, 2200],
+        [slh_dsa_verify_per_sig: InternalGasPerArg, { RELEASE_V1_51.. => "slh_dsa.verify.per_sig" }, 138000000],
+        [slh_dsa_verify_per_msg_byte: InternalGasPerByte, { RELEASE_V1_51.. => "slh_dsa.verify.per_msg_byte" }, 2200],
+
         [secp256k1_base: InternalGas, "secp256k1.base", 5510],
         [secp256k1_ecdsa_recover: InternalGasPerArg, "secp256k1.ecdsa_recover", 59183600],
 

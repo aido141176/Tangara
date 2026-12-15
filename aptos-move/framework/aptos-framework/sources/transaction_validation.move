@@ -7,6 +7,7 @@ module aptos_framework::transaction_validation {
     use std::signer;
     use aptos_framework::account;
     use aptos_framework::aptos_account;
+    use aptos_framework::agent_account;
     use aptos_framework::account_abstraction;
     use aptos_framework::chain_id;
     use aptos_framework::create_signer;
@@ -182,6 +183,7 @@ module aptos_framework::transaction_validation {
                     txn_expiration_time,
                 );
             }
+
         };
 
         if (txn_limits_request.is_some()) {
@@ -201,6 +203,30 @@ module aptos_framework::transaction_validation {
                 aptos_account::is_fungible_balance_at_least(gas_payer_address, max_transaction_fee),
                 error::invalid_argument(PROLOGUE_ECANT_PAY_GAS_DEPOSIT)
             );
+        };
+    }
+
+    /// Applies registered agent policies after the standard transaction prologue.
+    fun agent_account_prologue(
+        signers: vector<address>,
+        is_supported_transfer: bool,
+        target_module_address: address,
+        transfer_amount: u64,
+        gas_unit_price: u64,
+        max_gas_units: u64,
+    ) {
+        let i = 0;
+        let signer_count = signers.length();
+        while (i < signer_count) {
+            agent_account::validate_agent_transaction(
+                *signers.borrow(i),
+                is_supported_transfer,
+                target_module_address,
+                transfer_amount,
+                gas_unit_price,
+                max_gas_units,
+            );
+            i += 1;
         };
     }
 
