@@ -49,6 +49,7 @@ pub mod block_epilogue;
 mod block_output;
 mod change_set;
 pub mod encrypted_payload;
+pub mod evm_transaction;
 mod module;
 mod multisig;
 mod script;
@@ -689,6 +690,10 @@ impl RawTransaction {
         self.sender
     }
 
+    pub fn chain_id(&self) -> ChainId {
+        self.chain_id
+    }
+
     /// Return the signing message for creating transaction signature.
     pub fn signing_message(&self) -> Result<Vec<u8>, CryptoMaterialError> {
         signing_message(self)
@@ -825,6 +830,8 @@ pub enum TransactionPayload {
     Payload(TransactionPayloadInner),
     /// Represents an encrypted transaction payload
     EncryptedPayload(EncryptedPayload),
+    /// A signed Ethereum transaction encoded as raw RLP.
+    EvmTransaction(Vec<u8>),
 }
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -841,6 +848,7 @@ pub enum TransactionExecutable {
     EntryFunction(EntryFunction),
     Empty,
     Encrypted,
+    EvmTransaction(Vec<u8>),
 }
 
 impl TransactionExecutable {
@@ -856,6 +864,10 @@ impl TransactionExecutable {
         matches!(self, Self::EntryFunction(_))
     }
 
+    pub fn is_evm_transaction(&self) -> bool {
+        matches!(self, Self::EvmTransaction(_))
+    }
+
     pub fn as_ref(&self) -> TransactionExecutableRef<'_> {
         match self {
             TransactionExecutable::EntryFunction(entry_function) => {
@@ -864,6 +876,9 @@ impl TransactionExecutable {
             TransactionExecutable::Script(script) => TransactionExecutableRef::Script(script),
             TransactionExecutable::Empty => TransactionExecutableRef::Empty,
             TransactionExecutable::Encrypted => TransactionExecutableRef::Encrypted,
+            TransactionExecutable::EvmTransaction(raw_transaction) => {
+                TransactionExecutableRef::EvmTransaction(raw_transaction)
+            },
         }
     }
 }
@@ -872,6 +887,7 @@ impl TransactionExecutable {
 pub enum TransactionExecutableRef<'a> {
     Script(&'a Script),
     EntryFunction(&'a EntryFunction),
+    EvmTransaction(&'a [u8]),
     Empty,
     Encrypted,
 }
@@ -887,6 +903,10 @@ impl TransactionExecutableRef<'_> {
 
     pub fn is_entry_function(&self) -> bool {
         matches!(self, Self::EntryFunction(_))
+    }
+
+    pub fn is_evm_transaction(&self) -> bool {
+        matches!(self, Self::EvmTransaction(_))
     }
 }
 
@@ -994,6 +1014,7 @@ impl TransactionPayload {
                 HashValue::sha3_256_of(script.code()).to_vec()
             },
             Ok(TransactionExecutableRef::EntryFunction(_))
+            | Ok(TransactionExecutableRef::EvmTransaction(_))
             | Ok(TransactionExecutableRef::Empty)
             | Ok(TransactionExecutableRef::Encrypted)
             | Err(_) => vec![],
@@ -1005,6 +1026,7 @@ impl TransactionPayload {
             TransactionPayload::EntryFunction(_) => false,
             TransactionPayload::Script(_) => false,
             TransactionPayload::ModuleBundle(_) => false,
+            TransactionPayload::EvmTransaction(_) => false,
             TransactionPayload::Multisig(_) => true,
             TransactionPayload::Payload(TransactionPayloadInner::V1 { extra_config, .. }) => {
                 extra_config.is_multisig()
@@ -1042,6 +1064,9 @@ impl TransactionPayload {
             TransactionPayload::EncryptedPayload(encrypted_payload) => {
                 encrypted_payload.executable()
             },
+            TransactionPayload::EvmTransaction(raw_transaction) => Ok(
+                TransactionExecutable::EvmTransaction(raw_transaction.clone()),
+            ),
         }
     }
 
@@ -1061,6 +1086,9 @@ impl TransactionPayload {
             TransactionPayload::EncryptedPayload(encrypted_payload) => {
                 encrypted_payload.executable_ref()
             },
+            TransactionPayload::EvmTransaction(raw_transaction) => {
+                Ok(TransactionExecutableRef::EvmTransaction(raw_transaction))
+            },
         }
     }
 
@@ -1068,7 +1096,8 @@ impl TransactionPayload {
         match self {
             TransactionPayload::Script(_)
             | TransactionPayload::EntryFunction(_)
-            | TransactionPayload::ModuleBundle(_) => TransactionExtraConfig::V1 {
+            | TransactionPayload::ModuleBundle(_)
+            | TransactionPayload::EvmTransaction(_) => TransactionExtraConfig::V1 {
                 multisig_address: None,
                 replay_protection_nonce: None,
             },
@@ -1097,6 +1126,9 @@ impl TransactionPayload {
         if self.is_multisig() {
             return "multisig".into();
         }
+        if matches!(self, Self::EvmTransaction(_)) {
+            return "evm".into();
+        }
         match self.executable_ref() {
             Ok(TransactionExecutableRef::EntryFunction(entry_function)) => format!(
                 "entry {}::{}",
@@ -1104,6 +1136,7 @@ impl TransactionPayload {
                 entry_function.function()
             )
             .into(),
+            Ok(TransactionExecutableRef::EvmTransaction(_)) => "evm".into(),
             Ok(TransactionExecutableRef::Script(_)) => "script".into(),
             Ok(TransactionExecutableRef::Empty) => "empty".into(),
             Ok(TransactionExecutableRef::Encrypted) => "encrypted".into(),
@@ -1132,6 +1165,9 @@ impl TransactionPayload {
     where
         F: FnOnce() -> u64,
     {
+        if matches!(&self, Self::EvmTransaction(_)) {
+            return self;
+        }
         if use_txn_payload_v2_format {
             let executable = self
                 .executable()
@@ -1169,6 +1205,10 @@ impl TransactionPayload {
     }
 
     pub fn set_replay_protection_nonce(self, replay_protection_nonce: u64) -> Self {
+        assert!(
+            !matches!(&self, Self::EvmTransaction(_)),
+            "EVM transactions use the Ethereum nonce and do not support Aptos replay nonces"
+        );
         let executable = self
             .executable()
             .expect("ModuleBundle variant is deprecated");
@@ -1397,6 +1437,13 @@ impl SignedTransaction {
             authenticator_size: OnceCell::new(),
             committed_hash: OnceCell::new(),
         }
+    }
+
+    pub fn new_evm_transaction(raw_txn: RawTransaction, evm_sender: [u8; 20]) -> Self {
+        Self::new_signed_transaction(
+            raw_txn,
+            TransactionAuthenticator::evm_transaction(evm_sender),
+        )
     }
 
     pub fn new_fee_payer(

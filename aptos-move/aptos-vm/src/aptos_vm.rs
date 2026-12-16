@@ -424,6 +424,7 @@ impl AptosVM {
                     !f.module().address().is_special()
                 },
                 Ok(TransactionExecutableRef::Empty)
+                | Ok(TransactionExecutableRef::EvmTransaction(_))
                 | Ok(TransactionExecutableRef::Encrypted)
                 | Err(_) => false,
             }
@@ -435,6 +436,13 @@ impl AptosVM {
         &self,
         authenticator: &TransactionAuthenticator,
     ) -> Result<(), VMStatus> {
+        if matches!(
+            authenticator,
+            TransactionAuthenticator::EvmTransaction { .. }
+        ) {
+            return Ok(());
+        }
+
         if !self
             .features()
             .is_enabled(FeatureFlag::SINGLE_SENDER_AUTHENTICATOR)
@@ -1158,6 +1166,18 @@ impl AptosVM {
                         traversal_context,
                         entry_fn,
                         trace_recorder,
+                    )
+                })?;
+            },
+            TransactionExecutableRef::EvmTransaction(raw_transaction) => {
+                session.execute(|session| {
+                    crate::evm::execute(
+                        session,
+                        code_storage,
+                        traversal_context,
+                        txn_data,
+                        raw_transaction,
+                        gas_meter,
                     )
                 })?;
             },
@@ -3247,6 +3267,14 @@ impl AptosVM {
             log_context,
             traversal_context,
             self.is_simulation,
+        )?;
+
+        crate::evm::advance_nonce(
+            session,
+            module_storage,
+            traversal_context,
+            txn_data,
+            &executable,
         )?;
 
         transaction_validation::run_agent_prologue(

@@ -28,6 +28,9 @@ fuzzing = [
 ]
 
 [dependencies]
+alloy-consensus = { workspace = true }
+alloy-eips = { workspace = true }
+alloy-primitives = { workspace = true }
 anyhow = { workspace = true }
 aptos-batch-encryption = { workspace = true }
 aptos-bcs-utils = { workspace = true }

@@ -10,6 +10,7 @@ use crate::{
     },
     transaction::{
         webauthn::PartialAuthenticatorAssertionResponse, RawTransaction, RawTransactionWithData,
+        TransactionExecutableRef,
     },
 };
 use anyhow::{bail, ensure, Error, Result};
@@ -101,6 +102,10 @@ pub enum TransactionAuthenticator {
     SingleSender {
         sender: AccountAuthenticator,
     },
+    /// Ethereum secp256k1 signature carried by the signed EVM transaction payload.
+    EvmTransaction {
+        sender: AccountAuthenticator,
+    },
 }
 
 impl TransactionAuthenticator {
@@ -158,8 +163,36 @@ impl TransactionAuthenticator {
         Self::SingleSender { sender }
     }
 
+    pub fn evm_transaction(sender: [u8; 20]) -> Self {
+        Self::EvmTransaction {
+            sender: AccountAuthenticator::evm(sender),
+        }
+    }
+
     /// Return Ok if all AccountAuthenticator's public keys match their signatures, Err otherwise
     pub fn verify(&self, raw_txn: &RawTransaction) -> Result<()> {
+        if let Self::EvmTransaction { sender } = self {
+            let AccountAuthenticator::Evm { address } = sender else {
+                bail!("EVM transaction authenticator must contain an EVM sender");
+            };
+            let TransactionExecutableRef::EvmTransaction(raw_transaction) =
+                raw_txn.executable_ref()?
+            else {
+                bail!("EVM transaction authenticator requires an EVM transaction payload");
+            };
+            let evm_transaction =
+                crate::transaction::evm_transaction::SignedEvmTransaction::decode(raw_transaction)?;
+            evm_transaction.validate_chain_id(raw_txn.chain_id().id() as u64)?;
+            ensure!(
+                evm_transaction.aptos_sender() == raw_txn.sender(),
+                "Recovered Ethereum signer does not map to the Aptos transaction sender"
+            );
+            ensure!(
+                evm_transaction.signer.as_slice() == address.as_slice(),
+                "Recovered Ethereum signer does not match the authenticator sender"
+            );
+            return Ok(());
+        }
         ensure!(
             self.uses_only_slh_dsa_authenticators(),
             AuthenticationError::UnsupportedSignatureScheme
@@ -248,6 +281,7 @@ impl TransactionAuthenticator {
                 Ok(())
             },
             Self::SingleSender { sender } => sender.verify(&raw_txn_for_signing),
+            Self::EvmTransaction { .. } => unreachable!("EVM authenticator is handled above"),
         }
     }
 
@@ -279,6 +313,7 @@ impl TransactionAuthenticator {
                     && is_slh_dsa(fee_payer_signer)
             },
             Self::SingleSender { sender } => is_slh_dsa(sender),
+            Self::EvmTransaction { .. } => false,
         }
     }
 
@@ -295,12 +330,16 @@ impl TransactionAuthenticator {
             } => AccountAuthenticator::multi_ed25519(public_key.clone(), signature.clone()),
             Self::MultiAgent { sender, .. } => sender.clone(),
             Self::SingleSender { sender } => sender.clone(),
+            Self::EvmTransaction { sender } => sender.clone(),
         }
     }
 
     pub fn secondary_signer_addresses(&self) -> Vec<AccountAddress> {
         match self {
-            Self::Ed25519 { .. } | Self::MultiEd25519 { .. } | Self::SingleSender { .. } => {
+            Self::Ed25519 { .. }
+            | Self::MultiEd25519 { .. }
+            | Self::SingleSender { .. }
+            | Self::EvmTransaction { .. } => {
                 vec![]
             },
             Self::FeePayer {
@@ -318,7 +357,10 @@ impl TransactionAuthenticator {
 
     pub fn secondary_signers(&self) -> Vec<AccountAuthenticator> {
         match self {
-            Self::Ed25519 { .. } | Self::MultiEd25519 { .. } | Self::SingleSender { .. } => {
+            Self::Ed25519 { .. }
+            | Self::MultiEd25519 { .. }
+            | Self::SingleSender { .. }
+            | Self::EvmTransaction { .. } => {
                 vec![]
             },
             Self::FeePayer {
@@ -340,7 +382,8 @@ impl TransactionAuthenticator {
             Self::Ed25519 { .. }
             | Self::MultiEd25519 { .. }
             | Self::MultiAgent { .. }
-            | Self::SingleSender { .. } => None,
+            | Self::SingleSender { .. }
+            | Self::EvmTransaction { .. } => None,
             Self::FeePayer {
                 sender: _,
                 secondary_signer_addresses: _,
@@ -356,7 +399,8 @@ impl TransactionAuthenticator {
             Self::Ed25519 { .. }
             | Self::MultiEd25519 { .. }
             | Self::MultiAgent { .. }
-            | Self::SingleSender { .. } => None,
+            | Self::SingleSender { .. }
+            | Self::EvmTransaction { .. } => None,
             Self::FeePayer {
                 sender: _,
                 secondary_signer_addresses: _,
@@ -373,7 +417,9 @@ impl TransactionAuthenticator {
         match self {
             Self::Ed25519 { .. } => 1,
             Self::MultiEd25519 { public_key, .. } => public_key.public_keys().len(),
-            Self::SingleSender { sender } => sender.number_of_public_keys(),
+            Self::SingleSender { sender } | Self::EvmTransaction { sender } => {
+                sender.number_of_public_keys()
+            },
             Self::MultiAgent {
                 sender,
                 secondary_signer_addresses: _,
@@ -449,7 +495,8 @@ impl TransactionAuthenticator {
             | Self::MultiEd25519 { .. }
             | Self::MultiAgent { .. }
             | Self::FeePayer { .. }
-            | Self::SingleSender { .. } => {
+            | Self::SingleSender { .. }
+            | Self::EvmTransaction { .. } => {
                 let mut account_authenticators: Vec<AccountAuthenticator> = vec![];
                 account_authenticators.push(self.sender());
                 account_authenticators.extend(self.secondary_signers());
@@ -505,6 +552,7 @@ impl TransactionAuthenticator {
                     //  This case adds no single key authenticators to the vector.
                 },
                 AccountAuthenticator::Abstract { .. } => {},
+                AccountAuthenticator::Evm { .. } => {},
             };
         }
         Ok(single_key_authenticators)
@@ -585,6 +633,13 @@ impl fmt::Display for TransactionAuthenticator {
                     sender
                 )
             },
+            Self::EvmTransaction { sender } => {
+                write!(
+                    f,
+                    "TransactionAuthenticator[scheme: EVM, sender: {}]",
+                    sender
+                )
+            },
         }
     }
 }
@@ -596,6 +651,7 @@ pub enum Scheme {
     MultiEd25519 = 1,
     SingleKey = 2,
     MultiKey = 3,
+    Evm = 6,
     Abstraction = 4,
     DeriveDomainAbstraction = 5,
     NoScheme = 250,
@@ -618,6 +674,7 @@ impl fmt::Display for Scheme {
             Scheme::MultiEd25519 => "MultiEd25519",
             Scheme::SingleKey => "SingleKey",
             Scheme::MultiKey => "MultiKey",
+            Scheme::Evm => "EVM",
             Scheme::NoScheme => "NoScheme",
             Scheme::Abstraction => "Abstraction",
             Scheme::DeriveDomainAbstraction => "DeriveDomainAbstraction",
@@ -659,6 +716,9 @@ pub enum AccountAuthenticator {
     Abstract {
         authenticator: AbstractAuthenticator,
     }, // ... add more schemes here
+    Evm {
+        address: [u8; 20],
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Hash)]
@@ -805,6 +865,7 @@ impl AccountAuthenticator {
             Self::MultiKey { .. } => Scheme::MultiKey,
             Self::NoAccountAuthenticator => Scheme::NoScheme,
             Self::Abstract { .. } => Scheme::Abstraction,
+            Self::Evm { .. } => Scheme::Evm,
         }
     }
 
@@ -835,6 +896,10 @@ impl AccountAuthenticator {
     /// Create a multi-signature authenticator
     pub fn multi_key(authenticator: MultiKeyAuthenticator) -> Self {
         Self::MultiKey { authenticator }
+    }
+
+    pub fn evm(address: [u8; 20]) -> Self {
+        Self::Evm { address }
     }
 
     /// Create a abstracted authenticator
@@ -886,7 +951,7 @@ impl AccountAuthenticator {
             Self::MultiKey { authenticator } => {
                 authenticator.public_keys().supports_encrypted_txn()
             },
-            Self::Abstract { .. } | Self::NoAccountAuthenticator => false,
+            Self::Abstract { .. } | Self::NoAccountAuthenticator | Self::Evm { .. } => false,
         }
     }
 
@@ -921,6 +986,7 @@ impl AccountAuthenticator {
                 );
                 Ok(())
             },
+            Self::Evm { .. } => bail!("EVM authentication requires a signed EVM transaction"),
         }
     }
 
@@ -942,6 +1008,7 @@ impl AccountAuthenticator {
             Self::MultiKey { authenticator } => authenticator.public_key_bytes(),
             Self::NoAccountAuthenticator => vec![],
             Self::Abstract { .. } => vec![],
+            Self::Evm { address } => address.to_vec(),
         }
     }
 
@@ -956,6 +1023,7 @@ impl AccountAuthenticator {
             Self::Abstract { authenticator } => {
                 authenticator.auth_data().abstract_signature().clone()
             },
+            Self::Evm { .. } => vec![],
         }
     }
 
@@ -985,6 +1053,10 @@ impl AccountAuthenticator {
                     None => None, // V1 Abstract: no public key available
                 }
             },
+            Self::Evm { address } => Some(AuthenticationKey::from_preimage(
+                address.to_vec(),
+                Scheme::Evm,
+            )),
             Self::NoAccountAuthenticator => None,
         }
     }
@@ -997,6 +1069,9 @@ impl AccountAuthenticator {
                 function_info: authenticator.function_info().clone(),
                 auth_data: authenticator.auth_data().clone(),
             },
+            Self::Evm { address } => AuthenticationProof::Key(
+                AuthenticationKey::from_preimage(address.to_vec(), Scheme::Evm).to_vec(),
+            ),
             Self::Ed25519 { .. }
             | Self::MultiEd25519 { .. }
             | Self::SingleKey { .. }
@@ -1015,6 +1090,7 @@ impl AccountAuthenticator {
             Self::MultiKey { authenticator } => authenticator.signatures.len(),
             Self::NoAccountAuthenticator => 0,
             Self::Abstract { .. } => 0,
+            Self::Evm { .. } => 1,
         }
     }
 
@@ -1027,6 +1103,7 @@ impl AccountAuthenticator {
             Self::MultiKey { authenticator } => authenticator.public_keys().len(),
             Self::NoAccountAuthenticator => 0,
             Self::Abstract { .. } => 0,
+            Self::Evm { .. } => 1,
         }
     }
 }
@@ -1986,52 +2063,52 @@ mod tests {
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
         signed_txn.verify_signature().unwrap_err();
 
-        let mk_auth_01 = MultiKeyAuthenticator::new(
-            multi_key.clone(),
-            vec![(0, signature0.clone()), (1, signature1.clone())],
-        )
+        let mk_auth_01 = MultiKeyAuthenticator::new(multi_key.clone(), vec![
+            (0, signature0.clone()),
+            (1, signature1.clone()),
+        ])
         .unwrap();
         let single_key_authenticators = mk_auth_01.to_single_key_authenticators().unwrap();
-        assert_eq!(
-            single_key_authenticators,
-            vec![sender0_auth.clone(), sender1_auth.clone()]
-        );
+        assert_eq!(single_key_authenticators, vec![
+            sender0_auth.clone(),
+            sender1_auth.clone()
+        ]);
         let account_auth = AccountAuthenticator::multi_key(mk_auth_01);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
         signed_txn.verify_signature().unwrap_err();
 
-        let mk_auth_02 = MultiKeyAuthenticator::new(
-            multi_key.clone(),
-            vec![(0, signature0.clone()), (2, signature1.clone())],
-        )
+        let mk_auth_02 = MultiKeyAuthenticator::new(multi_key.clone(), vec![
+            (0, signature0.clone()),
+            (2, signature1.clone()),
+        ])
         .unwrap();
         let single_key_authenticators = mk_auth_02.to_single_key_authenticators().unwrap();
-        assert_eq!(
-            single_key_authenticators,
-            vec![sender0_auth.clone(), sender1_auth.clone()]
-        );
+        assert_eq!(single_key_authenticators, vec![
+            sender0_auth.clone(),
+            sender1_auth.clone()
+        ]);
         let account_auth = AccountAuthenticator::multi_key(mk_auth_02);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
         signed_txn.verify_signature().unwrap_err();
 
-        let mk_auth_12 = MultiKeyAuthenticator::new(
-            multi_key.clone(),
-            vec![(1, signature1.clone()), (2, signature1.clone())],
-        )
+        let mk_auth_12 = MultiKeyAuthenticator::new(multi_key.clone(), vec![
+            (1, signature1.clone()),
+            (2, signature1.clone()),
+        ])
         .unwrap();
         let single_key_authenticators = mk_auth_12.to_single_key_authenticators().unwrap();
-        assert_eq!(
-            single_key_authenticators,
-            vec![sender1_auth.clone(), sender1_auth.clone()]
-        );
+        assert_eq!(single_key_authenticators, vec![
+            sender1_auth.clone(),
+            sender1_auth.clone()
+        ]);
         let account_auth = AccountAuthenticator::multi_key(mk_auth_12);
         let signed_txn = SignedTransaction::new_single_sender(raw_txn.clone(), account_auth);
         signed_txn.verify_signature().unwrap_err();
 
-        MultiKeyAuthenticator::new(
-            multi_key.clone(),
-            vec![(0, signature0.clone()), (0, signature0.clone())],
-        )
+        MultiKeyAuthenticator::new(multi_key.clone(), vec![
+            (0, signature0.clone()),
+            (0, signature0.clone()),
+        ])
         .unwrap_err();
     }
 
@@ -2290,10 +2367,10 @@ mod tests {
         let second_sender0_auth = AccountAuthenticator::single_key(second_sender0_sk_auth.clone());
         let second_sender1_auth = AccountAuthenticator::single_key(second_sender1_sk_auth.clone());
         let fee_payer_multi_key_auth = AccountAuthenticator::multi_key(
-            MultiKeyAuthenticator::new(
-                multi_key.clone(),
-                vec![(0, fee_payer0_sig.clone()), (1, fee_payer1_sig.clone())],
-            )
+            MultiKeyAuthenticator::new(multi_key.clone(), vec![
+                (0, fee_payer0_sig.clone()),
+                (1, fee_payer1_sig.clone()),
+            ])
             .unwrap(),
         );
 
@@ -2306,27 +2383,21 @@ mod tests {
         );
 
         let authenticators = txn_auth.all_signers();
-        assert_eq!(
-            authenticators,
-            vec![
-                sender_auth,
-                second_sender0_auth,
-                second_sender1_auth,
-                fee_payer_multi_key_auth
-            ]
-        );
+        assert_eq!(authenticators, vec![
+            sender_auth,
+            second_sender0_auth,
+            second_sender1_auth,
+            fee_payer_multi_key_auth
+        ]);
 
         let single_key_authenticators = txn_auth.to_single_key_authenticators().unwrap();
-        assert_eq!(
-            single_key_authenticators,
-            vec![
-                sender_sk_auth,
-                second_sender0_sk_auth,
-                second_sender1_sk_auth,
-                fee_payer0_sk_auth,
-                fee_payer1_sk_auth
-            ]
-        );
+        assert_eq!(single_key_authenticators, vec![
+            sender_sk_auth,
+            second_sender0_sk_auth,
+            second_sender1_sk_auth,
+            fee_payer0_sk_auth,
+            fee_payer1_sk_auth
+        ]);
     }
 
     #[test]
@@ -2676,12 +2747,10 @@ mod tests {
         let sender_auth = AccountAuthenticator::ed25519(sender_pub, sender_sig);
         let secondary_auth = AccountAuthenticator::ed25519(secondary_pub, secondary_sig);
 
-        let mut signed_txn = SignedTransaction::new_multi_agent(
-            raw_txn,
-            sender_auth,
-            vec![secondary_addr],
-            vec![secondary_auth],
-        );
+        let mut signed_txn =
+            SignedTransaction::new_multi_agent(raw_txn, sender_auth, vec![secondary_addr], vec![
+                secondary_auth,
+            ]);
 
         signed_txn.verify_signature().unwrap_err();
 

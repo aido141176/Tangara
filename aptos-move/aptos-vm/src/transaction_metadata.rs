@@ -198,7 +198,9 @@ impl TransactionMetadata {
                 },
                 TransactionPayload::Payload(TransactionPayloadInner::V1 { extra_config: TransactionExtraConfig::V1 { multisig_address: None, ..} | TransactionExtraConfig::V2 { multisig_address: None, ..}, .. }) |
                 TransactionPayload::Script(_) |
-                TransactionPayload::ModuleBundle(_) | TransactionPayload::EntryFunction(_) => None,
+                TransactionPayload::ModuleBundle(_)
+                | TransactionPayload::EntryFunction(_)
+                | TransactionPayload::EvmTransaction(_) => None,
             },
             transaction_index_kind: auxiliary_info.transaction_index_kind(),
             txn_limits,

@@ -22,6 +22,7 @@ module aptos_framework::create_signer {
     friend aptos_framework::stake;
     friend aptos_framework::init;
     friend aptos_framework::agent_account;
+    friend aptos_framework::evm_interop;
 
     public(friend) native fun create_signer(addr: address): signer;
 }

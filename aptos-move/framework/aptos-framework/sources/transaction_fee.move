@@ -12,6 +12,7 @@ module aptos_framework::transaction_fee {
 
     friend aptos_framework::block;
     friend aptos_framework::genesis;
+    friend aptos_framework::enshrined_clob;
     friend aptos_framework::reconfiguration;
     friend aptos_framework::transaction_validation;
 

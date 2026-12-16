@@ -238,6 +238,10 @@ pub fn attach_poem_to_runtime(
         // Build routes for the API
         let route = Route::new()
             .at("/", poem::get(root_handler))
+            .at(
+                "/evm",
+                poem::post(crate::evm::json_rpc).data(context.clone()),
+            )
             .nest(
                 "/v1",
                 Route::new()

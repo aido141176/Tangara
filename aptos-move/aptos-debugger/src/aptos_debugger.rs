@@ -163,6 +163,9 @@ impl AptosDebugger {
                     .expect("Module bundle payload has been removed")
                 {
                     TransactionExecutableRef::Script(_) => GasProfiler::new_script(gas_meter),
+                    TransactionExecutableRef::EvmTransaction(_) => {
+                        GasProfiler::new_script(gas_meter)
+                    },
                     TransactionExecutableRef::EntryFunction(entry_func) => {
                         GasProfiler::new_function(
                             gas_meter,
@@ -439,6 +442,7 @@ fn print_transaction_stats(sig_verified_txns: &[SignatureVerifiedTransaction], v
                     ),
                     Ok(TransactionExecutableRef::Script(_)) => "script".to_string(),
                     Ok(TransactionExecutableRef::Empty) => "empty".to_string(),
+                    Ok(TransactionExecutableRef::EvmTransaction(_)) => "evm".to_string(),
                     Ok(TransactionExecutableRef::Encrypted) => "encrypted".to_string(),
                     Err(e) => {
                         panic!("deprecated transaction payload: {}", e)

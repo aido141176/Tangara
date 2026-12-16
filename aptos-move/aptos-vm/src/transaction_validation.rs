@@ -538,6 +538,12 @@ pub(crate) fn run_multisig_prologue(
                 Some("Encrypted payload not supported for multisig transactions".to_string()),
             ));
         },
+        TransactionExecutableRef::EvmTransaction(_) => {
+            return Err(VMStatus::error(
+                StatusCode::FEATURE_UNDER_GATING,
+                Some("EVM payloads are not supported for multisig transactions".to_string()),
+            ));
+        },
     };
 
     session

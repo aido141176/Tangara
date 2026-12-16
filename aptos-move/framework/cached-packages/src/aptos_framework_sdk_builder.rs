@@ -443,6 +443,15 @@ pub enum EntryFunctionCall {
         coin_type: TypeTag,
     },
 
+    DefiOracleSetAuthorizedOracle {
+        authorized_oracle: AccountAddress,
+    },
+
+    DefiOracleUpdatePrice {
+        asset_id: u8,
+        price: u64,
+    },
+
     /// Add `amount` of coins to the delegation pool `pool_address`.
     DelegationPoolAddStake {
         pool_address: AccountAddress,
@@ -561,6 +570,90 @@ pub enum EntryFunctionCall {
     DelegationPoolWithdraw {
         pool_address: AccountAddress,
         amount: u64,
+    },
+
+    EnshrinedClobAddLiquidity {
+        market_id: u8,
+        is_bid: bool,
+        price: u64,
+        size: u64,
+    },
+
+    EnshrinedClobCancelOrder {
+        market_id: u8,
+        order_id: u64,
+    },
+
+    EnshrinedClobPlaceLimitOrder {
+        market_id: u8,
+        is_bid: bool,
+        price: u64,
+        size: u64,
+    },
+
+    /// `price_bound` is the maximum price for a buy and the minimum price for a sell.
+    EnshrinedClobPlaceMarketOrder {
+        market_id: u8,
+        is_bid: bool,
+        price_bound: u64,
+        size: u64,
+    },
+
+    EnshrinedClobWithdrawProtocolFees {
+        asset_id: u8,
+        amount: u64,
+        recipient: AccountAddress,
+    },
+
+    EnshrinedLendingAccrueInterest {
+        asset_id: u8,
+    },
+
+    EnshrinedLendingBorrow {
+        asset_id: u8,
+        amount: u64,
+    },
+
+    EnshrinedLendingDepositCollateral {
+        asset_id: u8,
+        amount: u64,
+    },
+
+    EnshrinedLendingLiquidate {
+        borrower: AccountAddress,
+        debt_asset_id: u8,
+        collateral_asset_id: u8,
+        requested_repayment: u64,
+    },
+
+    /// Repay is permissionless so an account can be rescued by a third party.
+    EnshrinedLendingRepay {
+        borrower: AccountAddress,
+        asset_id: u8,
+        max_amount: u64,
+    },
+
+    /// Supplies are the only funds available for borrowing. Collateral deposits are held separately
+    /// in the same vault and are never counted as borrowable liquidity.
+    EnshrinedLendingSupply {
+        asset_id: u8,
+        amount: u64,
+    },
+
+    EnshrinedLendingWithdrawCollateral {
+        asset_id: u8,
+        amount: u64,
+    },
+
+    EnshrinedLendingWithdrawProtocolReserves {
+        asset_id: u8,
+        amount: u64,
+        recipient: AccountAddress,
+    },
+
+    EnshrinedLendingWithdrawSupply {
+        asset_id: u8,
+        shares: u64,
     },
 
     /// This can be called to install or update a set of JWKs for a federated OIDC provider.  This function should
@@ -1555,6 +1648,10 @@ impl EntryFunctionCall {
                 amount,
             } => coin_transfer(coin_type, to, amount),
             CoinUpgradeSupply { coin_type } => coin_upgrade_supply(coin_type),
+            DefiOracleSetAuthorizedOracle { authorized_oracle } => {
+                defi_oracle_set_authorized_oracle(authorized_oracle)
+            },
+            DefiOracleUpdatePrice { asset_id, price } => defi_oracle_update_price(asset_id, price),
             DelegationPoolAddStake {
                 pool_address,
                 amount,
@@ -1634,6 +1731,72 @@ impl EntryFunctionCall {
                 pool_address,
                 amount,
             } => delegation_pool_withdraw(pool_address, amount),
+            EnshrinedClobAddLiquidity {
+                market_id,
+                is_bid,
+                price,
+                size,
+            } => enshrined_clob_add_liquidity(market_id, is_bid, price, size),
+            EnshrinedClobCancelOrder {
+                market_id,
+                order_id,
+            } => enshrined_clob_cancel_order(market_id, order_id),
+            EnshrinedClobPlaceLimitOrder {
+                market_id,
+                is_bid,
+                price,
+                size,
+            } => enshrined_clob_place_limit_order(market_id, is_bid, price, size),
+            EnshrinedClobPlaceMarketOrder {
+                market_id,
+                is_bid,
+                price_bound,
+                size,
+            } => enshrined_clob_place_market_order(market_id, is_bid, price_bound, size),
+            EnshrinedClobWithdrawProtocolFees {
+                asset_id,
+                amount,
+                recipient,
+            } => enshrined_clob_withdraw_protocol_fees(asset_id, amount, recipient),
+            EnshrinedLendingAccrueInterest { asset_id } => {
+                enshrined_lending_accrue_interest(asset_id)
+            },
+            EnshrinedLendingBorrow { asset_id, amount } => {
+                enshrined_lending_borrow(asset_id, amount)
+            },
+            EnshrinedLendingDepositCollateral { asset_id, amount } => {
+                enshrined_lending_deposit_collateral(asset_id, amount)
+            },
+            EnshrinedLendingLiquidate {
+                borrower,
+                debt_asset_id,
+                collateral_asset_id,
+                requested_repayment,
+            } => enshrined_lending_liquidate(
+                borrower,
+                debt_asset_id,
+                collateral_asset_id,
+                requested_repayment,
+            ),
+            EnshrinedLendingRepay {
+                borrower,
+                asset_id,
+                max_amount,
+            } => enshrined_lending_repay(borrower, asset_id, max_amount),
+            EnshrinedLendingSupply { asset_id, amount } => {
+                enshrined_lending_supply(asset_id, amount)
+            },
+            EnshrinedLendingWithdrawCollateral { asset_id, amount } => {
+                enshrined_lending_withdraw_collateral(asset_id, amount)
+            },
+            EnshrinedLendingWithdrawProtocolReserves {
+                asset_id,
+                amount,
+                recipient,
+            } => enshrined_lending_withdraw_protocol_reserves(asset_id, amount, recipient),
+            EnshrinedLendingWithdrawSupply { asset_id, shares } => {
+                enshrined_lending_withdraw_supply(asset_id, shares)
+            },
             JwksUpdateFederatedJwkSet {
                 iss,
                 kid_vec,
@@ -3227,6 +3390,39 @@ pub fn coin_upgrade_supply(coin_type: TypeTag) -> TransactionPayload {
     ))
 }
 
+pub fn defi_oracle_set_authorized_oracle(authorized_oracle: AccountAddress) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("defi_oracle").to_owned(),
+        ),
+        ident_str!("set_authorized_oracle").to_owned(),
+        vec![],
+        vec![bcs::to_bytes(&authorized_oracle).unwrap()],
+    ))
+}
+
+pub fn defi_oracle_update_price(asset_id: u8, price: u64) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("defi_oracle").to_owned(),
+        ),
+        ident_str!("update_price").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&price).unwrap(),
+        ],
+    ))
+}
+
 /// Add `amount` of coins to the delegation pool `pool_address`.
 pub fn delegation_pool_add_stake(pool_address: AccountAddress, amount: u64) -> TransactionPayload {
     TransactionPayload::EntryFunction(EntryFunction::new(
@@ -3604,6 +3800,302 @@ pub fn delegation_pool_withdraw(pool_address: AccountAddress, amount: u64) -> Tr
         vec![
             bcs::to_bytes(&pool_address).unwrap(),
             bcs::to_bytes(&amount).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_clob_add_liquidity(
+    market_id: u8,
+    is_bid: bool,
+    price: u64,
+    size: u64,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_clob").to_owned(),
+        ),
+        ident_str!("add_liquidity").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&market_id).unwrap(),
+            bcs::to_bytes(&is_bid).unwrap(),
+            bcs::to_bytes(&price).unwrap(),
+            bcs::to_bytes(&size).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_clob_cancel_order(market_id: u8, order_id: u64) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_clob").to_owned(),
+        ),
+        ident_str!("cancel_order").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&market_id).unwrap(),
+            bcs::to_bytes(&order_id).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_clob_place_limit_order(
+    market_id: u8,
+    is_bid: bool,
+    price: u64,
+    size: u64,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_clob").to_owned(),
+        ),
+        ident_str!("place_limit_order").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&market_id).unwrap(),
+            bcs::to_bytes(&is_bid).unwrap(),
+            bcs::to_bytes(&price).unwrap(),
+            bcs::to_bytes(&size).unwrap(),
+        ],
+    ))
+}
+
+/// `price_bound` is the maximum price for a buy and the minimum price for a sell.
+pub fn enshrined_clob_place_market_order(
+    market_id: u8,
+    is_bid: bool,
+    price_bound: u64,
+    size: u64,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_clob").to_owned(),
+        ),
+        ident_str!("place_market_order").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&market_id).unwrap(),
+            bcs::to_bytes(&is_bid).unwrap(),
+            bcs::to_bytes(&price_bound).unwrap(),
+            bcs::to_bytes(&size).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_clob_withdraw_protocol_fees(
+    asset_id: u8,
+    amount: u64,
+    recipient: AccountAddress,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_clob").to_owned(),
+        ),
+        ident_str!("withdraw_protocol_fees").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&amount).unwrap(),
+            bcs::to_bytes(&recipient).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_lending_accrue_interest(asset_id: u8) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("accrue_interest").to_owned(),
+        vec![],
+        vec![bcs::to_bytes(&asset_id).unwrap()],
+    ))
+}
+
+pub fn enshrined_lending_borrow(asset_id: u8, amount: u64) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("borrow").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&amount).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_lending_deposit_collateral(asset_id: u8, amount: u64) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("deposit_collateral").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&amount).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_lending_liquidate(
+    borrower: AccountAddress,
+    debt_asset_id: u8,
+    collateral_asset_id: u8,
+    requested_repayment: u64,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("liquidate").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&borrower).unwrap(),
+            bcs::to_bytes(&debt_asset_id).unwrap(),
+            bcs::to_bytes(&collateral_asset_id).unwrap(),
+            bcs::to_bytes(&requested_repayment).unwrap(),
+        ],
+    ))
+}
+
+/// Repay is permissionless so an account can be rescued by a third party.
+pub fn enshrined_lending_repay(
+    borrower: AccountAddress,
+    asset_id: u8,
+    max_amount: u64,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("repay").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&borrower).unwrap(),
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&max_amount).unwrap(),
+        ],
+    ))
+}
+
+/// Supplies are the only funds available for borrowing. Collateral deposits are held separately
+/// in the same vault and are never counted as borrowable liquidity.
+pub fn enshrined_lending_supply(asset_id: u8, amount: u64) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("supply").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&amount).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_lending_withdraw_collateral(asset_id: u8, amount: u64) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("withdraw_collateral").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&amount).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_lending_withdraw_protocol_reserves(
+    asset_id: u8,
+    amount: u64,
+    recipient: AccountAddress,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("withdraw_protocol_reserves").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&amount).unwrap(),
+            bcs::to_bytes(&recipient).unwrap(),
+        ],
+    ))
+}
+
+pub fn enshrined_lending_withdraw_supply(asset_id: u8, shares: u64) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("enshrined_lending").to_owned(),
+        ),
+        ident_str!("withdraw_supply").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&asset_id).unwrap(),
+            bcs::to_bytes(&shares).unwrap(),
         ],
     ))
 }
@@ -6419,6 +6911,29 @@ mod decoder {
         }
     }
 
+    pub fn defi_oracle_set_authorized_oracle(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::DefiOracleSetAuthorizedOracle {
+                authorized_oracle: bcs::from_bytes(script.args().get(0)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn defi_oracle_update_price(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::DefiOracleUpdatePrice {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                price: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
     pub fn delegation_pool_add_stake(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
         if let TransactionPayload::EntryFunction(script) = payload {
             Some(EntryFunctionCall::DelegationPoolAddStake {
@@ -6646,6 +7161,188 @@ mod decoder {
             Some(EntryFunctionCall::DelegationPoolWithdraw {
                 pool_address: bcs::from_bytes(script.args().get(0)?).ok()?,
                 amount: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_clob_add_liquidity(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedClobAddLiquidity {
+                market_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                is_bid: bcs::from_bytes(script.args().get(1)?).ok()?,
+                price: bcs::from_bytes(script.args().get(2)?).ok()?,
+                size: bcs::from_bytes(script.args().get(3)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_clob_cancel_order(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedClobCancelOrder {
+                market_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                order_id: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_clob_place_limit_order(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedClobPlaceLimitOrder {
+                market_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                is_bid: bcs::from_bytes(script.args().get(1)?).ok()?,
+                price: bcs::from_bytes(script.args().get(2)?).ok()?,
+                size: bcs::from_bytes(script.args().get(3)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_clob_place_market_order(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedClobPlaceMarketOrder {
+                market_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                is_bid: bcs::from_bytes(script.args().get(1)?).ok()?,
+                price_bound: bcs::from_bytes(script.args().get(2)?).ok()?,
+                size: bcs::from_bytes(script.args().get(3)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_clob_withdraw_protocol_fees(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedClobWithdrawProtocolFees {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                amount: bcs::from_bytes(script.args().get(1)?).ok()?,
+                recipient: bcs::from_bytes(script.args().get(2)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_accrue_interest(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingAccrueInterest {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_borrow(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingBorrow {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                amount: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_deposit_collateral(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingDepositCollateral {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                amount: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_liquidate(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingLiquidate {
+                borrower: bcs::from_bytes(script.args().get(0)?).ok()?,
+                debt_asset_id: bcs::from_bytes(script.args().get(1)?).ok()?,
+                collateral_asset_id: bcs::from_bytes(script.args().get(2)?).ok()?,
+                requested_repayment: bcs::from_bytes(script.args().get(3)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_repay(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingRepay {
+                borrower: bcs::from_bytes(script.args().get(0)?).ok()?,
+                asset_id: bcs::from_bytes(script.args().get(1)?).ok()?,
+                max_amount: bcs::from_bytes(script.args().get(2)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_supply(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingSupply {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                amount: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_withdraw_collateral(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingWithdrawCollateral {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                amount: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_withdraw_protocol_reserves(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(
+                EntryFunctionCall::EnshrinedLendingWithdrawProtocolReserves {
+                    asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                    amount: bcs::from_bytes(script.args().get(1)?).ok()?,
+                    recipient: bcs::from_bytes(script.args().get(2)?).ok()?,
+                },
+            )
+        } else {
+            None
+        }
+    }
+
+    pub fn enshrined_lending_withdraw_supply(
+        payload: &TransactionPayload,
+    ) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EnshrinedLendingWithdrawSupply {
+                asset_id: bcs::from_bytes(script.args().get(0)?).ok()?,
+                shares: bcs::from_bytes(script.args().get(1)?).ok()?,
             })
         } else {
             None
@@ -8105,6 +8802,14 @@ static SCRIPT_FUNCTION_DECODER_MAP: once_cell::sync::Lazy<EntryFunctionDecoderMa
             Box::new(decoder::coin_upgrade_supply),
         );
         map.insert(
+            "defi_oracle_set_authorized_oracle".to_string(),
+            Box::new(decoder::defi_oracle_set_authorized_oracle),
+        );
+        map.insert(
+            "defi_oracle_update_price".to_string(),
+            Box::new(decoder::defi_oracle_update_price),
+        );
+        map.insert(
             "delegation_pool_add_stake".to_string(),
             Box::new(decoder::delegation_pool_add_stake),
         );
@@ -8179,6 +8884,62 @@ static SCRIPT_FUNCTION_DECODER_MAP: once_cell::sync::Lazy<EntryFunctionDecoderMa
         map.insert(
             "delegation_pool_withdraw".to_string(),
             Box::new(decoder::delegation_pool_withdraw),
+        );
+        map.insert(
+            "enshrined_clob_add_liquidity".to_string(),
+            Box::new(decoder::enshrined_clob_add_liquidity),
+        );
+        map.insert(
+            "enshrined_clob_cancel_order".to_string(),
+            Box::new(decoder::enshrined_clob_cancel_order),
+        );
+        map.insert(
+            "enshrined_clob_place_limit_order".to_string(),
+            Box::new(decoder::enshrined_clob_place_limit_order),
+        );
+        map.insert(
+            "enshrined_clob_place_market_order".to_string(),
+            Box::new(decoder::enshrined_clob_place_market_order),
+        );
+        map.insert(
+            "enshrined_clob_withdraw_protocol_fees".to_string(),
+            Box::new(decoder::enshrined_clob_withdraw_protocol_fees),
+        );
+        map.insert(
+            "enshrined_lending_accrue_interest".to_string(),
+            Box::new(decoder::enshrined_lending_accrue_interest),
+        );
+        map.insert(
+            "enshrined_lending_borrow".to_string(),
+            Box::new(decoder::enshrined_lending_borrow),
+        );
+        map.insert(
+            "enshrined_lending_deposit_collateral".to_string(),
+            Box::new(decoder::enshrined_lending_deposit_collateral),
+        );
+        map.insert(
+            "enshrined_lending_liquidate".to_string(),
+            Box::new(decoder::enshrined_lending_liquidate),
+        );
+        map.insert(
+            "enshrined_lending_repay".to_string(),
+            Box::new(decoder::enshrined_lending_repay),
+        );
+        map.insert(
+            "enshrined_lending_supply".to_string(),
+            Box::new(decoder::enshrined_lending_supply),
+        );
+        map.insert(
+            "enshrined_lending_withdraw_collateral".to_string(),
+            Box::new(decoder::enshrined_lending_withdraw_collateral),
+        );
+        map.insert(
+            "enshrined_lending_withdraw_protocol_reserves".to_string(),
+            Box::new(decoder::enshrined_lending_withdraw_protocol_reserves),
+        );
+        map.insert(
+            "enshrined_lending_withdraw_supply".to_string(),
+            Box::new(decoder::enshrined_lending_withdraw_supply),
         );
         map.insert(
             "jwks_update_federated_jwk_set".to_string(),

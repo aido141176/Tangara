@@ -17,6 +17,11 @@ module aptos_framework::genesis {
     use aptos_framework::consensus_config;
     use aptos_framework::execution_config;
     use aptos_framework::create_signer::create_signer;
+    use aptos_framework::defi_assets;
+    use aptos_framework::defi_oracle;
+    use aptos_framework::enshrined_clob;
+    use aptos_framework::enshrined_lending;
+    use aptos_framework::evm_interop;
     use aptos_framework::gas_schedule;
     use aptos_framework::transaction_limits;
     use aptos_framework::nonce_validation;
@@ -162,7 +167,8 @@ module aptos_framework::genesis {
         let (burn_cap, mint_cap) = aptos_coin::initialize(aptos_framework);
 
         coin::create_coin_conversion_map(aptos_framework);
-        coin::create_pairing<AptosCoin>(aptos_framework);
+        let evm_transfer_ref = coin::create_pairing_for_evm<AptosCoin>(aptos_framework);
+        evm_interop::initialize(aptos_framework, evm_transfer_ref);
 
         // Give stake module MintCapability<AptosCoin> so it can mint rewards.
         stake::store_aptos_coin_mint_cap(aptos_framework, mint_cap);
@@ -170,6 +176,7 @@ module aptos_framework::genesis {
         transaction_fee::store_aptos_coin_burn_cap(aptos_framework, burn_cap);
         // Give transaction_fee module MintCapability<AptosCoin> so it can mint refunds.
         transaction_fee::store_aptos_coin_mint_cap(aptos_framework, mint_cap);
+        initialize_enshrined_defi(aptos_framework);
     }
 
     /// Only called for testnets and e2e tests.
@@ -180,7 +187,8 @@ module aptos_framework::genesis {
         let (burn_cap, mint_cap) = aptos_coin::initialize(aptos_framework);
 
         coin::create_coin_conversion_map(aptos_framework);
-        coin::create_pairing<AptosCoin>(aptos_framework);
+        let evm_transfer_ref = coin::create_pairing_for_evm<AptosCoin>(aptos_framework);
+        evm_interop::initialize(aptos_framework, evm_transfer_ref);
 
         // Give stake module MintCapability<AptosCoin> so it can mint rewards.
         stake::store_aptos_coin_mint_cap(aptos_framework, mint_cap);
@@ -188,11 +196,19 @@ module aptos_framework::genesis {
         transaction_fee::store_aptos_coin_burn_cap(aptos_framework, burn_cap);
         // Give transaction_fee module MintCapability<AptosCoin> so it can mint refunds.
         transaction_fee::store_aptos_coin_mint_cap(aptos_framework, mint_cap);
+        initialize_enshrined_defi(aptos_framework);
 
         let core_resources = account::create_account(@core_resources);
         account::rotate_authentication_key_internal(&core_resources, core_resources_auth_key);
         aptos_account::register_apt(&core_resources); // registers APT store
         aptos_coin::configure_accounts_for_test(aptos_framework, &core_resources, mint_cap);
+    }
+
+    fun initialize_enshrined_defi(aptos_framework: &signer) {
+        defi_assets::initialize(aptos_framework);
+        defi_oracle::initialize(aptos_framework);
+        enshrined_clob::initialize(aptos_framework);
+        enshrined_lending::initialize(aptos_framework);
     }
 
     fun create_accounts(aptos_framework: &signer, accounts: vector<AccountMap>) {
@@ -494,6 +510,11 @@ module aptos_framework::genesis {
             1,
             30,
         )
+    }
+
+    #[test_only]
+    public fun initialize_aptos_coin_for_testing(aptos_framework: &signer) {
+        initialize_aptos_coin(aptos_framework);
     }
 
     #[test]

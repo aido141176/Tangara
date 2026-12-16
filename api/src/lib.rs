@@ -12,6 +12,7 @@ mod check_size;
 pub mod context;
 mod error_converter;
 mod events;
+mod evm;
 mod failpoint;
 mod headers_sanity_check;
 mod index;

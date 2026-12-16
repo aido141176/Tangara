@@ -312,7 +312,21 @@ module aptos_framework::coin {
         aptos_framework: &signer
     ) acquires CoinConversionMap, CoinInfo {
         system_addresses::assert_aptos_framework(aptos_framework);
-        create_and_return_paired_metadata_if_not_exist<CoinType>(true);
+        let (_, _) = create_and_return_paired_metadata_if_not_exist<CoinType>(true, false);
+    }
+
+    /// Creates the paired asset and returns an additional transfer capability for the EVM bridge.
+    public(friend) fun create_pairing_for_evm<CoinType>(
+        aptos_framework: &signer
+    ): TransferRef acquires CoinConversionMap, CoinInfo {
+        system_addresses::assert_aptos_framework(aptos_framework);
+        let (_, transfer_ref_opt) =
+            create_and_return_paired_metadata_if_not_exist<CoinType>(true, true);
+        assert!(
+            transfer_ref_opt.is_some(),
+            error::invalid_state(ECOIN_INFO_ALREADY_PUBLISHED),
+        );
+        transfer_ref_opt.extract()
     }
 
     inline fun is_apt<CoinType>(): bool {
@@ -320,8 +334,9 @@ module aptos_framework::coin {
     }
 
     inline fun create_and_return_paired_metadata_if_not_exist<CoinType>(
-        allow_apt_creation: bool
-    ): Object<Metadata> {
+        allow_apt_creation: bool,
+        create_evm_transfer_ref: bool,
+    ): (Object<Metadata>, Option<TransferRef>) {
         assert!(
             exists<CoinConversionMap>(@aptos_framework),
             error::not_found(ECOIN_CONVERSION_MAP_NOT_FOUND)
@@ -372,6 +387,11 @@ module aptos_framework::coin {
             let mint_ref = fungible_asset::generate_mint_ref(&metadata_object_cref);
             let transfer_ref =
                 fungible_asset::generate_transfer_ref(&metadata_object_cref);
+            let evm_transfer_ref_opt = if (create_evm_transfer_ref) {
+                option::some(fungible_asset::generate_transfer_ref(&metadata_object_cref))
+            } else {
+                option::none()
+            };
             let burn_ref = fungible_asset::generate_burn_ref(&metadata_object_cref);
             move_to(
                 metadata_object_signer,
@@ -381,13 +401,16 @@ module aptos_framework::coin {
                     burn_ref_opt: option::some(burn_ref)
                 }
             );
-        };
-        *map.coin_to_fungible_asset_map.borrow(type)
+            (*map.coin_to_fungible_asset_map.borrow(type), evm_transfer_ref_opt)
+        } else {
+            (*map.coin_to_fungible_asset_map.borrow(type), option::none())
+        }
     }
 
     /// Get the paired fungible asset metadata object of a coin type, create if not exist.
     public(friend) fun ensure_paired_metadata<CoinType>(): Object<Metadata> acquires CoinConversionMap, CoinInfo {
-        create_and_return_paired_metadata_if_not_exist<CoinType>(false)
+        let (metadata, _) = create_and_return_paired_metadata_if_not_exist<CoinType>(false, false);
+        metadata
     }
 
     #[view]

@@ -30,6 +30,9 @@ testing = [
 ]
 
 [dependencies]
+alloy-consensus = { workspace = true }
+alloy-primitives = { workspace = true }
+revm = { workspace = true, features = ["optional_beneficiary_reward"] }
 ahash = { workspace = true }
 anyhow = { workspace = true }
 aptos-aggregator = { workspace = true }

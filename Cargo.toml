@@ -500,6 +500,10 @@ ambassador = "0.5.1"
 annotate-snippets = "0.12.17"
 anstyle = "1.0.1"
 anyhow = "1.0.98"
+alloy-consensus = { version = "0.8.3", features = ["k256"] }
+alloy-eips = "0.8.3"
+alloy-primitives = "0.8.15"
+revm = "19.5.0"
 aptos-indexer-processor-sdk = { git = "https://github.com/aptos-labs/aptos-indexer-processor-sdk.git", tag = "aptos-indexer-processor-sdk-v2.2.1", features = [
     "postgres_partial",
 ] }
