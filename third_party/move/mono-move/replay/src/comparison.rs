@@ -403,7 +403,8 @@ fn may_switch_supply(txn: &Transaction) -> bool {
             Ok(
                 TransactionExecutableRef::Script(_)
                 | TransactionExecutableRef::Empty
-                | TransactionExecutableRef::Encrypted,
+                | TransactionExecutableRef::Encrypted
+                | TransactionExecutableRef::EvmTransaction(_),
             )
             | Err(_) => true,
         },

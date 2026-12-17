@@ -6,7 +6,7 @@ use crate::{
         BlockEpilogueTransaction, BlockMetadataTransaction, ClaimedEntryFunction, DecodedTableData,
         DecryptedPayload as ApiDecryptedPayload, DeleteModule, DeleteResource, DeleteTableItem,
         DeletedTableData, EncryptedPayload as ApiEncryptedPayload,
-        EncryptedTransactionInnerPayload, EncryptedTransactionPayload,
+        EncryptedTransactionInnerPayload, EncryptedTransactionPayload, EvmTransactionPayload,
         FailedDecryptionPayload as ApiFailedDecryptionPayload, MultisigPayload,
         MultisigTransactionPayload, StateCheckpointTransaction, UserTransactionRequestInner,
         WriteModule, WriteResource, WriteTableItem,
@@ -454,6 +454,9 @@ impl<'a, S: StateView> MoveConverter<'a, S> {
                                 transaction_payload: None,
                             })
                         },
+                        aptos_types::transaction::TransactionExecutable::EvmTransaction(_) => {
+                            bail!("EVM executable is not supported for multisig transactions")
+                        },
                     }
                 } else {
                     match executable {
@@ -465,12 +468,22 @@ impl<'a, S: StateView> MoveConverter<'a, S> {
                         aptos_types::transaction::TransactionExecutable::Script(script) => {
                             TransactionPayload::ScriptPayload(try_into_script_payload(script)?)
                         },
+                        aptos_types::transaction::TransactionExecutable::EvmTransaction(
+                            raw_transaction,
+                        ) => TransactionPayload::EvmTransactionPayload(EvmTransactionPayload {
+                            raw_transaction: raw_transaction.into(),
+                        }),
                         aptos_types::transaction::TransactionExecutable::Empty
                         | aptos_types::transaction::TransactionExecutable::Encrypted => {
                             bail!("Empty/encrypted executable is not supported for non-multisig transactions")
                         },
                     }
                 }
+            },
+            EvmTransaction(raw_transaction) => {
+                TransactionPayload::EvmTransactionPayload(EvmTransactionPayload {
+                    raw_transaction: raw_transaction.into(),
+                })
             },
             // Deprecated.
             ModuleBundle(_) => bail!("Module bundle payload has been removed"),
@@ -1044,6 +1057,20 @@ impl<'a, S: StateView> MoveConverter<'a, S> {
                         claimed_entry_fun: into_claimed_entry_fun(claimed_entry_fun),
                     },
                 ))
+            },
+            TransactionPayload::EvmTransactionPayload(evm) => {
+                let raw_transaction = evm.raw_transaction.0;
+                if let Some(nonce) = nonce {
+                    Target::Payload(TargetInner::V1 {
+                        executable: Executable::EvmTransaction(raw_transaction),
+                        extra_config: ExtraConfig::V1 {
+                            multisig_address: None,
+                            replay_protection_nonce: Some(nonce),
+                        },
+                    })
+                } else {
+                    Target::EvmTransaction(raw_transaction)
+                }
             },
             // Deprecated.
             TransactionPayload::ModuleBundlePayload(_) => {

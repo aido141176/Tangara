@@ -1,5 +1,8 @@
 use crate::account_address::AccountAddress;
-use alloy_consensus::transaction::{Transaction, TxEnvelope};
+use alloy_consensus::{
+    transaction::{Transaction, TxEnvelope},
+    Typed2718,
+};
 use alloy_eips::eip2718::Decodable2718;
 use alloy_primitives::Address;
 use anyhow::{ensure, Context, Result};
@@ -100,7 +103,10 @@ mod tests {
 
     #[test]
     fn wei_conversion_requires_whole_octas() {
-        assert_eq!(SignedEvmTransaction::wei_to_octas(10_000_000_000), Ok(1));
+        assert_eq!(
+            SignedEvmTransaction::wei_to_octas(10_000_000_000).unwrap(),
+            1
+        );
         assert!(SignedEvmTransaction::wei_to_octas(1).is_err());
         assert!(SignedEvmTransaction::wei_to_octas(
             (u64::MAX as u128 + 1) * SignedEvmTransaction::WEI_PER_OCTA

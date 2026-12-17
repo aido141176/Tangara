@@ -11,9 +11,10 @@ module aptos_framework::evm_interop {
     use aptos_framework::create_signer;
     use aptos_framework::event;
     use aptos_framework::fungible_asset::{Metadata, TransferRef};
-    use aptos_framework::object::{Self, Object};
+    use aptos_framework::object::Object;
     use aptos_framework::primary_fungible_store;
     use aptos_framework::system_addresses;
+    use aptos_framework::util;
 
     friend aptos_framework::genesis;
 
@@ -33,6 +34,7 @@ module aptos_framework::evm_interop {
         storage_keys: vector<vector<u8>>,
     }
 
+    #[event]
     struct EvmLogEvent has drop, store {
         emitter: vector<u8>,
         topics: vector<vector<u8>>,
@@ -59,7 +61,7 @@ module aptos_framework::evm_interop {
             i = i + 1;
         };
         address_bytes.append(h160);
-        bcs::from_bytes<address>(&address_bytes)
+        util::address_from_bytes(address_bytes)
     }
 
     public fun aptos_address_to_evm_address(owner: address): vector<u8> {
@@ -101,8 +103,8 @@ module aptos_framework::evm_interop {
         let _ = aptos_address_to_evm_address(sender_address);
         primary_fungible_store::transfer(
             sender,
-            evm_address_to_aptos_address(recipient_h160),
             apt_metadata(),
+            evm_address_to_aptos_address(recipient_h160),
             wei_to_octas(amount_wei),
         );
     }
@@ -128,7 +130,7 @@ module aptos_framework::evm_interop {
         if (exists<EvmAccount>(owner)) {
             let storage = &borrow_global<EvmAccount>(owner).storage;
             if (storage.contains(copy key)) {
-                option::some(copy *storage.borrow(key))
+                option::some(*storage.borrow(key))
             } else {
                 option::none()
             }

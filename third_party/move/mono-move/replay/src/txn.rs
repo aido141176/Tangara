@@ -30,6 +30,7 @@ pub(crate) fn txn_kind(txn: &Transaction) -> &'static str {
                 (Ok(TransactionExecutableRef::Script(_)), false) => "user/script",
                 (Ok(TransactionExecutableRef::Empty), false) => "user/empty",
                 (Ok(TransactionExecutableRef::Encrypted), false) => "user/encrypted",
+                (Ok(TransactionExecutableRef::EvmTransaction(_)), false) => "user/evm",
                 (Err(_), false) => "user/unknown",
             }
         },
@@ -51,7 +52,8 @@ pub(crate) fn label(txn: &Transaction) -> String {
             Ok(
                 TransactionExecutableRef::Script(_)
                 | TransactionExecutableRef::Empty
-                | TransactionExecutableRef::Encrypted,
+                | TransactionExecutableRef::Encrypted
+                | TransactionExecutableRef::EvmTransaction(_),
             )
             | Err(_) => txn_kind(txn).to_string(),
         },

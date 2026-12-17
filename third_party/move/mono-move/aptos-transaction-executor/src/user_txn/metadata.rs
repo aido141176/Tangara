@@ -74,6 +74,7 @@ impl TxnMetadata {
             },
             Ok(TransactionExecutableRef::Script(_))
             | Ok(TransactionExecutableRef::Encrypted)
+            | Ok(TransactionExecutableRef::EvmTransaction(_))
             | Ok(TransactionExecutableRef::Empty)
             | Err(_) => None,
         };

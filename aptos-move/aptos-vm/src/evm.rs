@@ -10,6 +10,7 @@ use aptos_types::{
     account_config::constants::CORE_CODE_ADDRESS,
     transaction::{evm_transaction::SignedEvmTransaction, ReplayProtector},
 };
+use move_binary_format::errors::Location;
 use move_core_types::{
     gas_algebra::InternalGas,
     identifier::Identifier,
@@ -133,90 +134,89 @@ pub(crate) fn execute(
 
     let block_timestamp = read_block_timestamp(session, module_storage, traversal_context)?;
     let block_number = read_block_number(session, module_storage, traversal_context)?;
-    let database = EvmDatabase::new(
-        session,
-        module_storage,
-        traversal_context,
-        sender,
-        signed.nonce(),
-    );
+    let logs = {
+        let database = EvmDatabase::new(
+            session,
+            module_storage,
+            traversal_context,
+            sender,
+            signed.nonce(),
+        );
 
-    let mut evm = Evm::builder()
-        .with_db(database)
-        .with_spec_id(SpecId::CANCUN)
-        .modify_cfg_env(|cfg| {
-            cfg.chain_id = txn_data.chain_id().id() as u64;
-            cfg.disable_beneficiary_reward = true;
-        })
-        .modify_block_env(|block| {
-            block.timestamp = U256::from(block_timestamp);
-            block.number = U256::from(block_number);
-            block.gas_limit = U256::from(signed.gas_limit());
-            block.basefee = U256::ZERO;
-        })
-        .modify_tx_env(|tx| {
-            tx.caller = signed.signer;
-            tx.gas_limit = signed.gas_limit();
-            tx.gas_price = U256::from(signed.max_fee_per_gas());
-            tx.gas_priority_fee = signed.envelope.max_priority_fee_per_gas().map(U256::from);
-            tx.access_list = signed
-                .envelope
-                .access_list()
-                .map(|access_list| {
-                    access_list
-                        .iter()
-                        .map(|item| AccessListItem {
-                            address: item.address,
-                            storage_keys: item.storage_keys.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            tx.transact_to = match signed.envelope.to() {
-                Some(address) => TransactTo::Call(address),
-                None => TransactTo::Create,
-            };
-            tx.value = signed.envelope.value();
-            tx.data = signed.envelope.input().clone();
-            tx.nonce = Some(signed.nonce());
-            tx.chain_id = Some(txn_data.chain_id().id() as u64);
-        })
-        .build();
+        let mut evm = Evm::builder()
+            .with_db(database)
+            .with_spec_id(SpecId::CANCUN)
+            .modify_cfg_env(|cfg| {
+                cfg.chain_id = txn_data.chain_id().id() as u64;
+                cfg.disable_beneficiary_reward = true;
+            })
+            .modify_block_env(|block| {
+                block.timestamp = U256::from(block_timestamp);
+                block.number = U256::from(block_number);
+                block.gas_limit = U256::from(signed.gas_limit());
+                block.basefee = U256::ZERO;
+            })
+            .modify_tx_env(|tx| {
+                tx.caller = signed.signer;
+                tx.gas_limit = signed.gas_limit();
+                tx.gas_price = U256::from(signed.max_fee_per_gas());
+                tx.gas_priority_fee = signed.envelope.max_priority_fee_per_gas().map(U256::from);
+                tx.access_list = signed
+                    .envelope
+                    .access_list()
+                    .map(|access_list| {
+                        access_list
+                            .iter()
+                            .map(|item| AccessListItem {
+                                address: item.address,
+                                storage_keys: item.storage_keys.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                tx.transact_to = match signed.envelope.to() {
+                    Some(address) => TransactTo::Call(address),
+                    None => TransactTo::Create,
+                };
+                tx.value = signed.envelope.value();
+                tx.data = signed.envelope.input().clone();
+                tx.nonce = Some(signed.nonce());
+                tx.chain_id = Some(txn_data.chain_id().id() as u64);
+            })
+            .build();
 
-    let result_and_state = evm.transact().map_err(|error| {
-        VMStatus::error(StatusCode::INVALID_GAS_SPECIFIER, Some(error.to_string()))
-    })?;
-    let gas_used = convert_gas(
-        result_and_state.result.gas_used(),
-        gas_numerator,
-        gas_denominator,
-    )?;
-    gas_meter
-        .algebra_mut()
-        .charge_execution(InternalGas::new(gas_used))
-        .map_err(|error| {
-            error
-                .finish(move_core_types::vm_status::Location::Undefined)
-                .into_vm_status()
+        let result_and_state = evm.transact().map_err(|error| {
+            VMStatus::error(StatusCode::INVALID_GAS_SPECIFIER, Some(error.to_string()))
         })?;
-
-    if !result_and_state.result.is_success() {
-        return Err(evm_execution_abort(
-            "EVM execution reverted or halted".to_string(),
-        ));
-    }
-
-    let logs = result_and_state.result.logs().to_vec();
-    let database = evm.context.evm.db;
-    database
-        .apply_state(
-            result_and_state.state,
+        let gas_used = convert_gas(
             result_and_state.result.gas_used(),
-            signed.effective_gas_price(),
-        )
-        .map_err(|error| {
-            VMStatus::error(StatusCode::UNKNOWN_INVARIANT_VIOLATION_ERROR, Some(error))
-        })?;
+            gas_numerator,
+            gas_denominator,
+        )?;
+        gas_meter
+            .algebra_mut()
+            .charge_execution(InternalGas::new(gas_used))
+            .map_err(|error| error.finish(Location::Undefined).into_vm_status())?;
+
+        if !result_and_state.result.is_success() {
+            return Err(evm_execution_abort(
+                "EVM execution reverted or halted".to_string(),
+            ));
+        }
+
+        let logs = result_and_state.result.logs().to_vec();
+        let database = evm.context.evm.inner.db;
+        database
+            .apply_state(
+                result_and_state.state,
+                result_and_state.result.gas_used(),
+                signed.effective_gas_price(),
+            )
+            .map_err(|error| {
+                VMStatus::error(StatusCode::UNKNOWN_INVARIANT_VIOLATION_ERROR, Some(error))
+            })?;
+        logs
+    };
     for log in logs {
         let topics = log
             .data
@@ -363,11 +363,7 @@ fn call_move(
             traversal_context,
             module_storage,
         )
-        .map_err(|error| {
-            error
-                .finish(move_core_types::vm_status::Location::Undefined)
-                .into_vm_status()
-        })?;
+        .map_err(|error| error.into_vm_status())?;
     Ok(returns
         .return_values
         .into_iter()
@@ -393,10 +389,10 @@ fn decode_return<T: serde::de::DeserializeOwned>(
     })
 }
 
-struct EvmDatabase<'a, 'r, R, M> {
+struct EvmDatabase<'a, 'r, 't, R, M> {
     session: &'a mut SessionExt<'r, R>,
     module_storage: &'a M,
-    traversal_context: &'a mut TraversalContext,
+    traversal_context: &'a mut TraversalContext<'t>,
     sender: AccountAddress,
     sender_nonce: u64,
     code_cache: HashMap<B256, Bytecode>,
@@ -404,7 +400,7 @@ struct EvmDatabase<'a, 'r, R, M> {
     original_balances: HashMap<Address, U256>,
 }
 
-impl<'a, 'r, R, M> EvmDatabase<'a, 'r, R, M>
+impl<'a, 'r, 't, R, M> EvmDatabase<'a, 'r, 't, R, M>
 where
     R: AptosMoveResolver,
     M: ModuleStorage,
@@ -412,7 +408,7 @@ where
     fn new(
         session: &'a mut SessionExt<'r, R>,
         module_storage: &'a M,
-        traversal_context: &'a mut TraversalContext,
+        traversal_context: &'a mut TraversalContext<'t>,
         sender: AccountAddress,
         sender_nonce: u64,
     ) -> Self {
@@ -558,7 +554,7 @@ where
     }
 }
 
-impl<R, M> Database for EvmDatabase<'_, '_, R, M>
+impl<R, M> Database for EvmDatabase<'_, '_, '_, R, M>
 where
     R: AptosMoveResolver,
     M: ModuleStorage,

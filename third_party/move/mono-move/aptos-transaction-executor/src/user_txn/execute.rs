@@ -169,6 +169,9 @@ impl<'guard> AptosTransactionExecutor<'guard> {
             Ok(TransactionExecutableRef::EntryFunction(entry)) => Executable::EntryFunction(entry),
             Ok(TransactionExecutableRef::Script(script)) => Executable::Script(script),
             Ok(TransactionExecutableRef::Encrypted) => Executable::Encrypted,
+            Ok(TransactionExecutableRef::EvmTransaction(_)) => {
+                return Err(DiscardReason::Unsupported("EVM transactions"))
+            },
             // Only a multisig transaction may leave the executable out.
             Ok(TransactionExecutableRef::Empty) => return Err(DiscardReason::EmptyPayload),
             Err(_) => return Err(DiscardReason::Deprecated("module-bundle payload")),

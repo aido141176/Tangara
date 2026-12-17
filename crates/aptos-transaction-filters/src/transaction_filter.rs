@@ -276,6 +276,13 @@ fn matches_account_authenticator_address(
         AccountAuthenticator::Abstract { authenticator } => {
             authenticator.function_info().module_address == *address
         },
+        AccountAuthenticator::Evm {
+            address: evm_address,
+        } => {
+            let mut bytes = [0u8; AccountAddress::LENGTH];
+            bytes[AccountAddress::LENGTH - 20..].copy_from_slice(evm_address);
+            AccountAddress::new(bytes) == *address
+        },
     }
 }
 
@@ -286,9 +293,9 @@ fn matches_account_authenticator_public_key(
 ) -> bool {
     // Match all variants explicitly to ensure future enum changes are caught during compilation
     match account_authenticator {
-        AccountAuthenticator::NoAccountAuthenticator | AccountAuthenticator::Abstract { .. } => {
-            false
-        },
+        AccountAuthenticator::NoAccountAuthenticator
+        | AccountAuthenticator::Abstract { .. }
+        | AccountAuthenticator::Evm { .. } => false,
         AccountAuthenticator::Ed25519 { public_key, .. } => {
             compare_ed25519_public_key(public_key, any_public_key)
         },
@@ -338,7 +345,9 @@ fn matches_entry_function(
 ) -> bool {
     // Match all variants explicitly to ensure future enum changes are caught during compilation
     match signed_transaction.payload() {
-        TransactionPayload::Script(_) | TransactionPayload::ModuleBundle(_) => false,
+        TransactionPayload::Script(_)
+        | TransactionPayload::ModuleBundle(_)
+        | TransactionPayload::EvmTransaction(_) => false,
         TransactionPayload::Multisig(multisig) => multisig
             .transaction_payload
             .as_ref()
@@ -355,6 +364,7 @@ fn matches_entry_function(
         TransactionPayload::Payload(TransactionPayloadInner::V1 { executable, .. }) => {
             match executable.as_ref() {
                 TransactionExecutableRef::Script(_)
+                | TransactionExecutableRef::EvmTransaction(_)
                 | TransactionExecutableRef::Empty
                 | TransactionExecutableRef::Encrypted => false,
                 TransactionExecutableRef::EntryFunction(entry_function) => {
@@ -366,6 +376,7 @@ fn matches_entry_function(
             if let Ok(executable) = payload.executable_ref() {
                 match executable {
                     TransactionExecutableRef::Script(_)
+                    | TransactionExecutableRef::EvmTransaction(_)
                     | TransactionExecutableRef::Empty
                     | TransactionExecutableRef::Encrypted => false,
                     TransactionExecutableRef::EntryFunction(entry_function) => {
@@ -386,7 +397,9 @@ fn matches_entry_function_module_address(
 ) -> bool {
     // Match all variants explicitly to ensure future enum changes are caught during compilation
     match signed_transaction.payload() {
-        TransactionPayload::Script(_) | TransactionPayload::ModuleBundle(_) => false,
+        TransactionPayload::Script(_)
+        | TransactionPayload::ModuleBundle(_)
+        | TransactionPayload::EvmTransaction(_) => false,
         TransactionPayload::Multisig(multisig) => multisig
             .transaction_payload
             .as_ref()
@@ -403,6 +416,7 @@ fn matches_entry_function_module_address(
         TransactionPayload::Payload(TransactionPayloadInner::V1 { executable, .. }) => {
             match executable.as_ref() {
                 TransactionExecutableRef::Script(_)
+                | TransactionExecutableRef::EvmTransaction(_)
                 | TransactionExecutableRef::Empty
                 | TransactionExecutableRef::Encrypted => false,
                 TransactionExecutableRef::EntryFunction(entry_function) => {
@@ -414,6 +428,7 @@ fn matches_entry_function_module_address(
             if let Ok(executable) = payload.executable_ref() {
                 match executable {
                     TransactionExecutableRef::Script(_)
+                    | TransactionExecutableRef::EvmTransaction(_)
                     | TransactionExecutableRef::Empty
                     | TransactionExecutableRef::Encrypted => false,
                     TransactionExecutableRef::EntryFunction(entry_function) => {
@@ -436,7 +451,8 @@ fn matches_multisig_address(
     match signed_transaction.payload() {
         TransactionPayload::EntryFunction(_)
         | TransactionPayload::Script(_)
-        | TransactionPayload::ModuleBundle(_) => false,
+        | TransactionPayload::ModuleBundle(_)
+        | TransactionPayload::EvmTransaction(_) => false,
         TransactionPayload::Multisig(multisig) => multisig.multisig_address == *address,
         TransactionPayload::Payload(TransactionPayloadInner::V1 { extra_config, .. }) => {
             extra_config
@@ -461,11 +477,13 @@ fn matches_script_argument_address(
     match signed_transaction.payload() {
         TransactionPayload::EntryFunction(_)
         | TransactionPayload::Multisig(_)
-        | TransactionPayload::ModuleBundle(_) => false,
+        | TransactionPayload::ModuleBundle(_)
+        | TransactionPayload::EvmTransaction(_) => false,
         TransactionPayload::Script(script) => compare_script_argument_address(script, address),
         TransactionPayload::Payload(TransactionPayloadInner::V1 { executable, .. }) => {
             match executable.as_ref() {
                 TransactionExecutableRef::EntryFunction(_)
+                | TransactionExecutableRef::EvmTransaction(_)
                 | TransactionExecutableRef::Empty
                 | TransactionExecutableRef::Encrypted => false,
                 TransactionExecutableRef::Script(script) => {
@@ -477,6 +495,7 @@ fn matches_script_argument_address(
             if let Ok(executable) = payload.executable_ref() {
                 match executable {
                     TransactionExecutableRef::EntryFunction(_)
+                    | TransactionExecutableRef::EvmTransaction(_)
                     | TransactionExecutableRef::Empty
                     | TransactionExecutableRef::Encrypted => false,
                     TransactionExecutableRef::Script(script) => {
@@ -530,7 +549,8 @@ fn matches_transaction_authenticator_address(
                 || fee_payer_address == address
                 || matches_account_authenticator_address(fee_payer_signer, address)
         },
-        TransactionAuthenticator::SingleSender { sender } => {
+        TransactionAuthenticator::SingleSender { sender }
+        | TransactionAuthenticator::EvmTransaction { sender } => {
             matches_account_authenticator_address(sender, address)
         },
     }
@@ -573,7 +593,8 @@ fn matches_transaction_authenticator_public_key(
                     .any(|signer| matches_account_authenticator_public_key(signer, any_public_key))
                 || matches_account_authenticator_public_key(fee_payer_signer, any_public_key)
         },
-        TransactionAuthenticator::SingleSender { sender } => {
+        TransactionAuthenticator::SingleSender { sender }
+        | TransactionAuthenticator::EvmTransaction { sender } => {
             matches_account_authenticator_public_key(sender, any_public_key)
         },
     }

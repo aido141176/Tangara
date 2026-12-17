@@ -448,6 +448,12 @@ pub fn update_counters_for_processed_chunk<T>(
                                 .with_label_values(&[process_type, "AbstractionAuthenticator"])
                                 .inc();
                         },
+                        AccountAuthenticator::Evm { .. } => {
+                            signature_count += 1;
+                            PROCESSED_TXNS_AUTHENTICATOR
+                                .with_label_values(&[process_type, "EvmAuthenticator"])
+                                .inc();
+                        },
                     };
                 }
 

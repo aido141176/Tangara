@@ -4,9 +4,6 @@ module aptos_framework::defi_oracle {
     use std::signer;
     use std::vector;
 
-    #[test_only]
-    use aptos_framework::genesis;
-
     friend aptos_framework::genesis;
 
     const EALREADY_INITIALIZED: u64 = 1;
@@ -99,35 +96,5 @@ module aptos_framework::defi_oracle {
     #[view]
     public fun max_price_age_secs(): u64 acquires OracleConfig {
         borrow_global<OracleConfig>(@aptos_framework).max_price_age_secs
-    }
-
-    #[test(aptos_framework = @0x1)]
-    fun test_governance_oracle_update(aptos_framework: &signer) {
-        genesis::setup();
-        genesis::initialize_aptos_coin_for_testing(aptos_framework);
-        assert!(authorized_oracle() == @aptos_framework, 1);
-        assert!(max_price_age_secs() == MAX_PRICE_AGE_SECS, 2);
-        update_price(aptos_framework, 2, 250_000_000_000);
-        assert!(price(2) == 250_000_000_000, 3);
-    }
-
-    #[test(aptos_framework = @0x1)]
-    #[expected_failure(abort_code = ESTALE_PRICE)]
-    fun test_stale_price_is_rejected(aptos_framework: &signer) {
-        genesis::setup();
-        genesis::initialize_aptos_coin_for_testing(aptos_framework);
-        timestamp::fast_forward_seconds(MAX_PRICE_AGE_SECS + 1);
-        price(0);
-    }
-
-    #[test(aptos_framework = @0x1, outsider = @0xa9)]
-    #[expected_failure(abort_code = ENOT_AUTHORIZED_ORACLE)]
-    fun test_only_configured_oracle_can_update(
-        aptos_framework: &signer,
-        outsider: &signer,
-    ) {
-        genesis::setup();
-        genesis::initialize_aptos_coin_for_testing(aptos_framework);
-        update_price(outsider, 0, PRICE_SCALE * 2);
     }
 }

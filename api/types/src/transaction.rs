@@ -1140,6 +1140,7 @@ pub enum TransactionPayload {
     ModuleBundlePayload(DeprecatedModuleBundlePayload),
     MultisigPayload(MultisigPayload),
     EncryptedTransactionPayload(EncryptedTransactionPayload),
+    EvmTransactionPayload(EvmTransactionPayload),
 }
 
 impl VerifyInput for TransactionPayload {
@@ -1150,6 +1151,7 @@ impl VerifyInput for TransactionPayload {
             TransactionPayload::MultisigPayload(inner) => inner.verify(),
 
             TransactionPayload::EncryptedTransactionPayload(inner) => inner.verify(),
+            TransactionPayload::EvmTransactionPayload(inner) => inner.verify(),
 
             // Deprecated.
             TransactionPayload::ModuleBundlePayload(_) => {
@@ -1163,6 +1165,22 @@ impl VerifyInput for TransactionPayload {
 // and keep a deprecate name here to avoid further usage.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Object)]
 pub struct DeprecatedModuleBundlePayload;
+
+/// Payload containing a raw signed EVM transaction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Object)]
+pub struct EvmTransactionPayload {
+    /// Raw signed EVM transaction bytes, hex-encoded.
+    pub raw_transaction: HexEncodedBytes,
+}
+
+impl VerifyInput for EvmTransactionPayload {
+    fn verify(&self) -> anyhow::Result<()> {
+        if self.raw_transaction.0.is_empty() {
+            bail!("EVM transaction payload must not be empty")
+        }
+        Ok(())
+    }
+}
 
 /// Payload which runs a single entry function
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Object)]
@@ -1493,6 +1511,7 @@ pub enum TransactionSignature {
     FeePayerSignature(FeePayerSignature),
     SingleSender(AccountSignature),
     NoAccountSignature(NoAccountSignature),
+    EvmTransactionSignature(EvmTransactionSignature),
 }
 
 impl VerifyInput for TransactionSignature {
@@ -1504,6 +1523,35 @@ impl VerifyInput for TransactionSignature {
             TransactionSignature::FeePayerSignature(inner) => inner.verify(),
             TransactionSignature::SingleSender(inner) => inner.verify(),
             TransactionSignature::NoAccountSignature(inner) => inner.verify(),
+            TransactionSignature::EvmTransactionSignature(inner) => inner.verify(),
+        }
+    }
+}
+
+/// Signature for a transaction carrying a signed EVM transaction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Object)]
+pub struct EvmTransactionSignature {
+    pub sender: AccountSignature,
+}
+
+impl VerifyInput for EvmTransactionSignature {
+    fn verify(&self) -> anyhow::Result<()> {
+        match &self.sender {
+            AccountSignature::EvmSignature(inner) => inner.verify(),
+            _ => bail!("EVM transaction signature must contain an EVM sender signature"),
+        }
+    }
+}
+
+impl TryFrom<&EvmTransactionSignature> for TransactionAuthenticator {
+    type Error = anyhow::Error;
+
+    fn try_from(value: &EvmTransactionSignature) -> Result<Self, Self::Error> {
+        match (&value.sender).try_into()? {
+            AccountAuthenticator::Evm { address } => {
+                Ok(TransactionAuthenticator::evm_transaction(address))
+            },
+            _ => bail!("EVM transaction signature must contain an EVM sender signature"),
         }
     }
 }
@@ -1521,6 +1569,7 @@ impl TryFrom<&TransactionSignature> for TransactionAuthenticator {
                 TransactionAuthenticator::single_sender(sig.try_into()?)
             },
             TransactionSignature::NoAccountSignature(sig) => sig.try_into()?,
+            TransactionSignature::EvmTransactionSignature(sig) => sig.try_into()?,
         })
     }
 }
@@ -2371,6 +2420,7 @@ pub enum AccountSignature {
     MultiKeySignature(MultiKeySignature),
     NoAccountSignature(NoAccountSignature),
     AbstractSignature(AbstractSignature),
+    EvmSignature(EvmSignature),
 }
 
 impl VerifyInput for AccountSignature {
@@ -2382,7 +2432,41 @@ impl VerifyInput for AccountSignature {
             AccountSignature::MultiKeySignature(inner) => inner.verify(),
             AccountSignature::NoAccountSignature(inner) => inner.verify(),
             AccountSignature::AbstractSignature(inner) => inner.verify(),
+            AccountSignature::EvmSignature(inner) => inner.verify(),
         }
+    }
+}
+
+/// EVM account signature containing the 20-byte EVM sender address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Object)]
+pub struct EvmSignature {
+    pub address: HexEncodedBytes,
+}
+
+impl VerifyInput for EvmSignature {
+    fn verify(&self) -> anyhow::Result<()> {
+        if self.address.0.len() != 20 {
+            bail!(
+                "EVM signature address is an invalid number of bytes, should be 20 bytes but found {}",
+                self.address.0.len()
+            )
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<&EvmSignature> for AccountAuthenticator {
+    type Error = anyhow::Error;
+
+    fn try_from(value: &EvmSignature) -> Result<Self, Self::Error> {
+        value.verify()?;
+        let address: [u8; 20] = value
+            .address
+            .0
+            .as_slice()
+            .try_into()
+            .context("EVM address must be 20 bytes")?;
+        Ok(AccountAuthenticator::Evm { address })
     }
 }
 
@@ -2397,6 +2481,7 @@ impl TryFrom<&AccountSignature> for AccountAuthenticator {
             AccountSignature::MultiKeySignature(s) => s.try_into()?,
             AccountSignature::NoAccountSignature(s) => s.try_into()?,
             AccountSignature::AbstractSignature(s) => s.try_into()?,
+            AccountSignature::EvmSignature(s) => s.try_into()?,
         })
     }
 }
@@ -2572,6 +2657,9 @@ impl From<&AccountAuthenticator> for AccountSignature {
                     .expect("bcs serialization cannot fail")
                     .into(),
             }),
+            Evm { address } => Self::EvmSignature(EvmSignature {
+                address: address.to_vec().into(),
+            }),
         }
     }
 }
@@ -2712,6 +2800,9 @@ impl From<TransactionAuthenticator> for TransactionSignature {
                     .into(),
             ),
             SingleSender { sender } => Self::SingleSender(sender.into()),
+            EvmTransaction { sender } => Self::EvmTransactionSignature(EvmTransactionSignature {
+                sender: sender.into(),
+            }),
         }
     }
 }

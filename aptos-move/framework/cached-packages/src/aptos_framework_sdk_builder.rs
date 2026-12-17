@@ -656,6 +656,11 @@ pub enum EntryFunctionCall {
         shares: u64,
     },
 
+    EvmInteropTransferNative {
+        recipient_h160: Vec<u8>,
+        amount_wei: u128,
+    },
+
     /// This can be called to install or update a set of JWKs for a federated OIDC provider.  This function should
     /// be invoked to intially install a set of JWKs or to update a set of JWKs when a keypair is rotated.
     ///
@@ -1797,6 +1802,10 @@ impl EntryFunctionCall {
             EnshrinedLendingWithdrawSupply { asset_id, shares } => {
                 enshrined_lending_withdraw_supply(asset_id, shares)
             },
+            EvmInteropTransferNative {
+                recipient_h160,
+                amount_wei,
+            } => evm_interop_transfer_native(recipient_h160, amount_wei),
             JwksUpdateFederatedJwkSet {
                 iss,
                 kid_vec,
@@ -4096,6 +4105,27 @@ pub fn enshrined_lending_withdraw_supply(asset_id: u8, shares: u64) -> Transacti
         vec![
             bcs::to_bytes(&asset_id).unwrap(),
             bcs::to_bytes(&shares).unwrap(),
+        ],
+    ))
+}
+
+pub fn evm_interop_transfer_native(
+    recipient_h160: Vec<u8>,
+    amount_wei: u128,
+) -> TransactionPayload {
+    TransactionPayload::EntryFunction(EntryFunction::new(
+        ModuleId::new(
+            AccountAddress::new([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 1,
+            ]),
+            ident_str!("evm_interop").to_owned(),
+        ),
+        ident_str!("transfer_native").to_owned(),
+        vec![],
+        vec![
+            bcs::to_bytes(&recipient_h160).unwrap(),
+            bcs::to_bytes(&amount_wei).unwrap(),
         ],
     ))
 }
@@ -7349,6 +7379,17 @@ mod decoder {
         }
     }
 
+    pub fn evm_interop_transfer_native(payload: &TransactionPayload) -> Option<EntryFunctionCall> {
+        if let TransactionPayload::EntryFunction(script) = payload {
+            Some(EntryFunctionCall::EvmInteropTransferNative {
+                recipient_h160: bcs::from_bytes(script.args().get(0)?).ok()?,
+                amount_wei: bcs::from_bytes(script.args().get(1)?).ok()?,
+            })
+        } else {
+            None
+        }
+    }
+
     pub fn jwks_update_federated_jwk_set(
         payload: &TransactionPayload,
     ) -> Option<EntryFunctionCall> {
@@ -8940,6 +8981,10 @@ static SCRIPT_FUNCTION_DECODER_MAP: once_cell::sync::Lazy<EntryFunctionDecoderMa
         map.insert(
             "enshrined_lending_withdraw_supply".to_string(),
             Box::new(decoder::enshrined_lending_withdraw_supply),
+        );
+        map.insert(
+            "evm_interop_transfer_native".to_string(),
+            Box::new(decoder::evm_interop_transfer_native),
         );
         map.insert(
             "jwks_update_federated_jwk_set".to_string(),

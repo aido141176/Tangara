@@ -1364,6 +1364,12 @@ impl AptosVM {
                     ),
                 ));
             },
+            TransactionExecutableRef::EvmTransaction(_) => {
+                return Err(VMStatus::error(
+                    StatusCode::FEATURE_UNDER_GATING,
+                    Some("EVM payloads are not supported for multisig transactions".to_string()),
+                ));
+            },
         };
         // Failures here will be propagated back.
         let payload_bytes: Vec<Vec<u8>> = session

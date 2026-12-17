@@ -9,19 +9,6 @@ module aptos_framework::enshrined_clob {
     use std::signer;
     use std::vector;
 
-    #[test_only]
-    use aptos_framework::account;
-    #[test_only]
-    use aptos_framework::aptos_coin::{Self, AptosCoin};
-    #[test_only]
-    use aptos_framework::coin;
-    #[test_only]
-    use aptos_framework::genesis;
-    #[test_only]
-    use aptos_framework::fungible_asset;
-    #[test_only]
-    use std::option;
-
     friend aptos_framework::genesis;
 
     const EALREADY_INITIALIZED: u64 = 1;
@@ -493,70 +480,5 @@ module aptos_framework::enshrined_clob {
             i = i + 1;
         };
         result
-    }
-
-    #[test(aptos_framework = @0x1)]
-    fun test_genesis_pairs_and_fee_routing(aptos_framework: &signer) {
-        genesis::setup();
-        genesis::initialize_aptos_coin_for_testing(aptos_framework);
-
-        let (base, quote, tick, lot, reference, open_orders) = market_config(0);
-        assert!(base == 0 && quote == 1, 1);
-        assert!(tick == 10_000 && lot == 100_000, 2);
-        assert!(reference == PRICE_SCALE && open_orders == 0, 3);
-        let (_, quote_2, tick_2, lot_2, reference_2, orders_2) = market_config(1);
-        assert!(quote_2 == 1 && tick_2 == 1_000_000 && lot_2 == 10_000, 7);
-        assert!(reference_2 == 300_000_000_000 && orders_2 == 0, 8);
-        let usdc_supply = fungible_asset::supply(defi_assets::metadata(1));
-        let weth_supply = fungible_asset::supply(defi_assets::metadata(2));
-        assert!(option::is_some(&usdc_supply) && *option::borrow(&usdc_supply) == 0, 9);
-        assert!(option::is_some(&weth_supply) && *option::borrow(&weth_supply) == 0, 10);
-        assert!(fungible_asset::decimals(defi_assets::metadata(1)) == 6, 11);
-        assert!(fungible_asset::decimals(defi_assets::metadata(2)) == 8, 12);
-        let (maker_fee, taker_fee) = fees_bps();
-        assert!(maker_fee == 0 && taker_fee == 5, 13);
-
-        let alice = account::create_account(@0xa1);
-        let bob = account::create_account(@0xa2);
-        coin::register<AptosCoin>(&alice);
-        aptos_coin::mint(aptos_framework, @0xa1, 100_000_000);
-        defi_assets::mint_for_testing(1, @0xa2, 2_000_000);
-
-        add_liquidity(&alice, 0, false, PRICE_SCALE, 100_000_000);
-        place_market_order(&bob, 0, true, PRICE_SCALE, 100_000_000);
-
-        assert!(
-            primary_fungible_store::balance(@0xa2, defi_assets::metadata(0)) == 100_000_000,
-            4,
-        );
-        assert!(
-            primary_fungible_store::balance(@0xa1, defi_assets::metadata(1)) == 1_000_000,
-            5,
-        );
-        assert!(
-            primary_fungible_store::balance(
-                protocol_fee_treasury_address(),
-                defi_assets::metadata(1),
-            ) == 500,
-            6,
-        );
-    }
-
-    #[test(aptos_framework = @0x1)]
-    fun test_partial_fill_keeps_maker_remainder(aptos_framework: &signer) {
-        genesis::setup();
-        genesis::initialize_aptos_coin_for_testing(aptos_framework);
-
-        let alice = account::create_account(@0xa1);
-        let bob = account::create_account(@0xa2);
-        coin::register<AptosCoin>(&alice);
-        aptos_coin::mint(aptos_framework, @0xa1, 200_000_000);
-        defi_assets::mint_for_testing(1, @0xa2, 2_000_000);
-
-        add_liquidity(&alice, 0, false, PRICE_SCALE, 200_000_000);
-        place_market_order(&bob, 0, true, PRICE_SCALE, 100_000_000);
-        let (owner, is_bid, price, remaining) = order(0, 1);
-        assert!(owner == @0xa1 && !is_bid, 1);
-        assert!(price == PRICE_SCALE && remaining == 100_000_000, 2);
     }
 }

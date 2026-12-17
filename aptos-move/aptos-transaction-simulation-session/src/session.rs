@@ -648,6 +648,7 @@ impl Session {
                         entry_function.function()
                     )
                 },
+                TransactionExecutable::EvmTransaction(_) => "evm".to_string(),
                 // TODO(ibalajiarun): How do you simulate encrypted transaction?
                 TransactionExecutable::Empty | TransactionExecutable::Encrypted => {
                     unimplemented!(
@@ -673,6 +674,7 @@ impl Session {
             },
             TransactionPayload::ModuleBundle(_) => unreachable!(),
             TransactionPayload::EncryptedPayload(_) => "encrypted".to_string(),
+            TransactionPayload::EvmTransaction(_) => "evm".to_string(),
         };
 
         let output_path = self

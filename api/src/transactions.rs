@@ -1342,7 +1342,17 @@ impl TransactionsApi {
                         ledger_info,
                     ));
                 },
+                TransactionExecutable::EvmTransaction(_) => {
+                    if extra_config.is_multisig() {
+                        return Err(SubmitTransactionError::bad_request_with_code(
+                            "EVM transactions cannot be multisig transactions",
+                            AptosErrorCode::InvalidInput,
+                            ledger_info,
+                        ));
+                    }
+                },
             },
+            TransactionPayload::EvmTransaction(_) => {},
             TransactionPayload::EncryptedPayload(_) => {
                 if !self.context.node_config.api.allow_encrypted_txns_submission {
                     return Err(SubmitTransactionError::bad_request_with_code(
@@ -1720,8 +1730,13 @@ impl TransactionsApi {
                     .as_str();
                 } else if let TransactionExecutable::Empty = executable {
                     stats_key += "unknown";
+                } else if let TransactionExecutable::EvmTransaction(_) = executable {
+                    stats_key += format!("EvmTransaction::{}", txn.committed_hash()).as_str();
                 };
                 stats_key
+            },
+            TransactionPayload::EvmTransaction(_) => {
+                format!("EvmTransaction::{}", txn.committed_hash()).to_string()
             },
             TransactionPayload::EncryptedPayload(_) => {
                 unreachable!("Encrypted transactions must not be simulated")

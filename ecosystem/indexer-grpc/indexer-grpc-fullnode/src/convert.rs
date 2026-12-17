@@ -277,6 +277,10 @@ pub fn convert_transaction_payload(
             }
         },
 
+        TransactionPayload::EvmTransactionPayload(_) => {
+            unreachable!("EVM transaction payloads are not supported by indexer gRPC")
+        },
+
         // Deprecated.
         TransactionPayload::ModuleBundlePayload(_) => {
             unreachable!("Module bundle payload has been removed")
@@ -823,6 +827,9 @@ pub fn convert_account_signature(
                 },
             ),
         ),
+        AccountSignature::EvmSignature(_) => {
+            unreachable!("[Indexer Fullnode] EVM signatures are not supported by indexer gRPC")
+        },
     };
 
     transaction::AccountSignature {
@@ -848,6 +855,9 @@ pub fn convert_transaction_signature(
         TransactionSignature::SingleSender(_) => transaction::signature::Type::SingleSender,
         TransactionSignature::NoAccountSignature(_) => {
             unreachable!("No account signature can't be committed onchain")
+        },
+        TransactionSignature::EvmTransactionSignature(_) => {
+            unreachable!("EVM transaction signatures are not supported by indexer gRPC")
         },
     };
 
@@ -896,6 +906,9 @@ pub fn convert_transaction_signature(
             }),
         ),
         TransactionSignature::NoAccountSignature(_) => None,
+        TransactionSignature::EvmTransactionSignature(_) => {
+            unreachable!("EVM transaction signatures are not supported by indexer gRPC")
+        },
     };
 
     Some(transaction::Signature {

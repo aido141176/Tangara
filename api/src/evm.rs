@@ -54,7 +54,7 @@ async fn submit_raw_transaction(context: &Context, request: &Value) -> anyhow::R
         SignedEvmTransaction::wei_to_octas(evm_transaction.effective_gas_price())?;
     let latest_ledger_info = context.get_latest_ledger_info_wrapped()?;
     let expiration_timestamp_secs = latest_ledger_info
-        .timestamp_usecs()
+        .timestamp()
         .checked_div(1_000_000)
         .and_then(|timestamp| timestamp.checked_add(60))
         .ok_or_else(|| anyhow::anyhow!("Transaction expiration timestamp overflow"))?;
