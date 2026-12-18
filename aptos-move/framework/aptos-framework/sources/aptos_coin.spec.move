@@ -78,6 +78,48 @@ spec aptos_framework::aptos_coin {
         ensures len(global<Delegations>(core_addr).inner) == 0;
     }
 
+    /// Returns the hard maximum supply cap: 1 billion APT with 8 decimals.
+    spec max_supply(): u128 {
+        aborts_if false;
+        ensures result == 100_000_000_000_000_000;
+    }
+
+    /// Aborts with `EMAX_SUPPLY_EXCEEDED` if supply tracking is missing, supply is already over the cap,
+    /// or minting `amount` would exceed the cap.
+    spec schema AssertSupplyWithinCapAbortsIf {
+        use aptos_std::type_info;
+        use std::option;
+        amount: u64;
+        let coin_type = type_info::type_of<AptosCoin>();
+        let coin_addr = coin_type.account_address;
+        let total_supply = coin::spec_total_supply<AptosCoin>(coin_type);
+        aborts_if !exists<coin::CoinInfo<AptosCoin>>(coin_addr);
+        let maybe_supply = global<coin::CoinInfo<AptosCoin>>(coin_addr).supply;
+        aborts_if option::is_none(maybe_supply);
+        aborts_if option::is_some(maybe_supply)
+            && (total_supply > 100_000_000_000_000_000
+                || total_supply + (amount as u128) > 100_000_000_000_000_000);
+    }
+
+    spec assert_supply_within_cap(amount: u64) {
+        include AssertSupplyWithinCapAbortsIf;
+    }
+
+    spec mint_with_cap(
+        amount: u64, mint_cap: &MintCapability<AptosCoin>
+    ): Coin<AptosCoin> {
+        pragma aborts_if_is_partial;
+        include AssertSupplyWithinCapAbortsIf;
+    }
+
+    spec mint_up_to_cap(
+        amount: u64, mint_cap: &MintCapability<AptosCoin>
+    ): (Coin<AptosCoin>, u64) {
+        pragma aborts_if_is_partial;
+        include AssertSupplyWithinCapAbortsIf;
+        ensures result_2 == amount;
+    }
+
     /// Mints `amount` into the paired primary store of `dst_addr`.
     spec mint(
         account: &signer,
@@ -93,6 +135,7 @@ spec aptos_framework::aptos_coin {
         aborts_if !exists<coin::CoinConversionMap>(@aptos_framework);
         aborts_if coin::spec_has_paired_store(dst_addr, paired)
             && global<fungible_asset::FungibleStore>(store_addr).frozen;
+        include AssertSupplyWithinCapAbortsIf;
         include coin::PairedDepositBalance<AptosCoin> { owner: dst_addr, amount };
     }
 

@@ -684,9 +684,12 @@ spec aptos_framework::stake {
             + cur_validator_perf.failed_proposals;
         let rewards_rate = spec_get_reward_rate_1(staking_config);
         let rewards_rate_denominator = spec_get_reward_rate_2(staking_config);
-        let rewards_amount_1 = if (stake_pool.active.value > 0) {
+        let rewardable_active = if (stake_pool.active.value > stake_pool.non_rewardable_stake) {
+            stake_pool.active.value - stake_pool.non_rewardable_stake
+        } else { 0 };
+        let rewards_amount_1 = if (rewardable_active > 0) {
             spec_rewards_amount(
-                stake_pool.active.value,
+                rewardable_active,
                 num_successful_proposals,
                 num_total_proposals,
                 rewards_rate,
@@ -707,6 +710,8 @@ spec aptos_framework::stake {
         let post post_pending_inactive_value = post_stake_pool.pending_inactive.value;
         let post post_inactive_value = post_stake_pool.inactive.value;
         ensures post_stake_pool.pending_active.value == 0;
+        // The locked/unvested (non-rewardable) portion of active stake is unchanged by reward distribution.
+        ensures post_stake_pool.non_rewardable_stake == stake_pool.non_rewardable_stake;
         // Recorded transaction fees are discarded; only staking rewards can increase stake.
         let expired = spec_get_reconfig_start_time_secs() >= stake_pool.locked_until_secs;
         ensures post_active_value
@@ -749,20 +754,23 @@ spec aptos_framework::stake {
 
         include DistributeRewardsAbortsIf;
 
-        ensures old(stake.value) > 0 ==>
+        let rewardable_stake = if (stake.value > non_rewardable_stake) {
+            stake.value - non_rewardable_stake
+        } else { 0 };
+        ensures rewardable_stake > 0 ==>
             result <= spec_rewards_amount(
-                old(stake.value),
+                rewardable_stake,
                 num_successful_proposals,
                 num_total_proposals,
                 rewards_rate,
                 rewards_rate_denominator
             );
         ensures stake.value == old(stake.value) + result;
-        ensures old(stake.value) == 0 ==> result == 0;
+        ensures rewardable_stake == 0 ==> result == 0;
         let coin_addr = aptos_std::type_info::type_of<AptosCoin>().account_address;
         ensures exists<coin::CoinInfo<AptosCoin>>(coin_addr)
             == old(exists<coin::CoinInfo<AptosCoin>>(coin_addr));
-        ensures old(stake.value) == 0 ==>
+        ensures rewardable_stake == 0 ==>
             stake.value == old(stake.value);
     }
 
@@ -770,15 +778,19 @@ spec aptos_framework::stake {
         use aptos_std::type_info;
 
         stake: Coin<AptosCoin>;
+        non_rewardable_stake: u64;
         num_successful_proposals: num;
         num_total_proposals: num;
         rewards_rate: num;
         rewards_rate_denominator: num;
 
         let stake_amount = coin::value(stake);
-        let rewards_amount = if (stake_amount > 0) {
+        let rewardable_stake = if (stake_amount > non_rewardable_stake) {
+            stake_amount - non_rewardable_stake
+        } else { 0 };
+        let rewards_amount = if (rewardable_stake > 0) {
             spec_rewards_amount(
-                stake_amount,
+                rewardable_stake,
                 num_successful_proposals,
                 num_total_proposals,
                 rewards_rate,
@@ -1337,6 +1349,17 @@ spec aptos_framework::stake {
         } else {
             config.rewards_rate_denominator
         }
+    }
+
+    spec get_non_rewardable_stake(pool_address: address): u64 {
+        aborts_if !exists<StakePool>(pool_address);
+        ensures result == global<StakePool>(pool_address).non_rewardable_stake;
+    }
+
+    spec set_non_rewardable_stake(pool_address: address, amount: u64) {
+        aborts_if !exists<StakePool>(pool_address);
+        modifies global<StakePool>(pool_address);
+        ensures global<StakePool>(pool_address).non_rewardable_stake == amount;
     }
 
     spec get_pending_transaction_fee {

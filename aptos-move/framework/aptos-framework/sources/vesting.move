@@ -593,6 +593,9 @@ module aptos_framework::vesting {
         let pool_address = staking_contract::create_staking_contract_with_coins(
             &contract_signer, operator, voter, grant, commission_percentage, contract_creation_seed);
 
+        // Unvested grant is locked and must not earn staking rewards until it vests.
+        stake::set_non_rewardable_stake(pool_address, grant_amount);
+
         // Add the newly created vesting contract's address to the admin store.
         let contract_address = signer::address_of(&contract_signer);
         let admin_store = borrow_global_mut<AdminStore>(admin_address);
@@ -691,6 +694,10 @@ module aptos_framework::vesting {
         // Cap vested amount by the remaining grant amount so we don't try to distribute more than what's remaining.
         vested_amount = min(vested_amount, vesting_contract.remaining_grant);
         vesting_contract.remaining_grant -= vested_amount;
+        stake::set_non_rewardable_stake(
+            vesting_contract.staking.pool_address,
+            vesting_contract.remaining_grant,
+        );
         vesting_schedule.last_vested_period = next_period_to_vest;
         unlock_stake(vesting_contract, vested_amount);
 
@@ -784,6 +791,7 @@ module aptos_framework::vesting {
         // Unlock all remaining active stake.
         vesting_contract.state = VESTING_POOL_TERMINATED;
         vesting_contract.remaining_grant = 0;
+        stake::set_non_rewardable_stake(vesting_contract.staking.pool_address, 0);
         unlock_stake(vesting_contract, active_stake);
 
         emit(
@@ -1088,6 +1096,9 @@ module aptos_framework::vesting {
     }
 
     #[test_only]
+    use std::option;
+
+    #[test_only]
     use aptos_framework::stake::with_rewards;
 
     #[test_only]
@@ -1237,32 +1248,29 @@ module aptos_framework::vesting {
         vest(contract_address);
         stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, 0);
 
-        // Stake pool earns some rewards. unlock_rewards should unlock the right amount.
+        // The entire grant is unvested, so no staking rewards are earned.
         stake::end_epoch();
         let rewards = get_accumulated_rewards(contract_address);
+        assert!(rewards == 0, 0);
         unlock_rewards(contract_address);
-        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, rewards);
+        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, 0);
         assert!(remaining_grant(contract_address) == GRANT_AMOUNT, 0);
 
-        // Stake pool earns more rewards. vest should unlock the rewards but no vested tokens as vesting hasn't started.
+        // Additional epochs still earn no rewards while the grant remains unvested.
         stake::end_epoch();
-        rewards = with_rewards(rewards); // Pending inactive stake still earns rewards.
-        rewards += get_accumulated_rewards(contract_address);
+        assert!(get_accumulated_rewards(contract_address) == 0, 0);
         vest(contract_address);
-        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, rewards);
+        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, 0);
         assert!(remaining_grant(contract_address) == GRANT_AMOUNT, 0);
 
-        // Fast forward to stake lockup expiration so rewards are fully unlocked.
-        // In the mean time, rewards still earn rewards.
-        // Calling distribute() should send rewards to the shareholders.
+        // Fast forward to stake lockup expiration. Still no rewards as the grant is unvested.
+        // Calling distribute() should send nothing to the shareholders.
         stake::fast_forward_to_unlock(stake_pool_address);
-        rewards = with_rewards(rewards);
         distribute(contract_address);
         let shareholder_1_bal = coin::balance<AptosCoin>(shareholder_1_address);
         let shareholder_2_bal = coin::balance<AptosCoin>(shareholder_2_address);
-        // Distribution goes by the shares of the vesting contract.
-        assert!(shareholder_1_bal == rewards / 4, shareholder_1_bal);
-        assert!(shareholder_2_bal == rewards * 3 / 4, shareholder_2_bal);
+        assert!(shareholder_1_bal == 0, shareholder_1_bal);
+        assert!(shareholder_2_bal == 0, shareholder_2_bal);
 
         // Fast forward time to the vesting start.
         timestamp::update_global_time_for_test_secs(vesting_start_secs(contract_address));
@@ -1301,7 +1309,8 @@ module aptos_framework::vesting {
         assert!(remaining_grant(contract_address) == remaining_grant, 0);
 
         stake::end_epoch();
-        let total_active = with_rewards(remaining_grant);
+        // Unvested active stake earns no rewards. Vested pending inactive stake earns rewards.
+        let total_active = remaining_grant;
         pending_distribution = with_rewards(pending_distribution);
         distribute(contract_address);
         stake::assert_stake_pool(stake_pool_address, total_active, 0, 0, 0);
@@ -1320,6 +1329,42 @@ module aptos_framework::vesting {
         let previous_bal = coin::balance<AptosCoin>(withdrawal_address);
         admin_withdraw(admin, contract_address);
         assert!(coin::balance<AptosCoin>(withdrawal_address) == previous_bal + withdrawn_amount, 0);
+    }
+
+    #[test(aptos_framework = @0x1, admin = @0x123, shareholder = @0x234)]
+    public entry fun test_unvested_grant_earns_no_staking_rewards(
+        aptos_framework: &signer,
+        admin: &signer,
+        shareholder: &signer,
+    ) acquires AdminStore, VestingContract {
+        let admin_address = signer::address_of(admin);
+        let shareholder_address = signer::address_of(shareholder);
+        setup(aptos_framework, &vector[admin_address, shareholder_address]);
+        let contract_address = setup_vesting_contract(
+            admin, &vector[shareholder_address], &vector[GRANT_AMOUNT], admin_address, 0);
+        let stake_pool_address = stake_pool_address(contract_address);
+
+        // Operator needs to join the validator set for the stake pool to earn rewards.
+        let (_sk, pk, pop) = stake::generate_identity();
+        stake::join_validator_set_for_test(&pk, &pop, admin, stake_pool_address, true);
+        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, 0);
+        assert!(stake::get_non_rewardable_stake(stake_pool_address) == GRANT_AMOUNT, 0);
+
+        let supply_before = coin::supply<AptosCoin>();
+        let supply_before = *option::borrow(&supply_before);
+        // Multiple epochs pass while the entire grant is unvested. No rewards should be minted.
+        stake::end_epoch();
+        stake::end_epoch();
+        stake::end_epoch();
+        let supply_after = coin::supply<AptosCoin>();
+        assert!(*option::borrow(&supply_after) == supply_before, 0);
+        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, 0);
+        assert!(stake::get_non_rewardable_stake(stake_pool_address) == GRANT_AMOUNT, 0);
+        assert!(remaining_grant(contract_address) == GRANT_AMOUNT, 0);
+
+        // Nothing can be distributed to shareholders before the grant vests.
+        distribute(contract_address);
+        assert!(coin::balance<AptosCoin>(shareholder_address) == 0, 0);
     }
 
     #[test(aptos_framework = @0x1, admin = @0x123)]
@@ -1464,32 +1509,27 @@ module aptos_framework::vesting {
         let (_sk, pk, pop) = stake::generate_identity();
         stake::join_validator_set_for_test(&pk, &pop, operator, stake_pool_address, true);
 
-        // Stake pool earns some rewards. unlock_rewards should unlock the right amount.
+        // Unvested grant earns no rewards. Vest a portion so that the vested stake can earn rewards.
+        timestamp::update_global_time_for_test_secs(
+            vesting_start_secs(contract_address) + VESTING_PERIOD
+        );
+        vest(contract_address);
+        let vested_amount = fraction(GRANT_AMOUNT, 3, 48);
+        let remaining_grant = GRANT_AMOUNT - vested_amount;
+        assert!(remaining_grant(contract_address) == remaining_grant, 0);
+        stake::assert_stake_pool(stake_pool_address, remaining_grant, 0, 0, vested_amount);
+
+        // The vested portion earns rewards while the unvested active stake does not.
         stake::end_epoch();
-        let accumulated_rewards = get_accumulated_rewards(contract_address);
-        let commission = accumulated_rewards / 10; // 10%.
-        let staker_rewards = accumulated_rewards - commission;
-        unlock_rewards(contract_address);
-        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, accumulated_rewards);
-        assert!(remaining_grant(contract_address) == GRANT_AMOUNT, 0);
+        let rewards = with_rewards(vested_amount) - vested_amount;
+        assert!(rewards > 0, 0);
+        let commission = rewards / 10; // 10%.
+        let staker_rewards = with_rewards(vested_amount) - commission;
 
         // Distribution should pay commission to operator first and remaining amount to shareholders.
-        stake::fast_forward_to_unlock(stake_pool_address);
-        stake::assert_stake_pool(
-            stake_pool_address,
-            with_rewards(GRANT_AMOUNT),
-            with_rewards(accumulated_rewards),
-            0,
-            0
-        );
-        // Operator also earns more commission from the rewards earnt on the withdrawn rewards.
-        let commission_on_staker_rewards = (with_rewards(staker_rewards) - staker_rewards) / 10;
-        staker_rewards = with_rewards(staker_rewards) - commission_on_staker_rewards;
-        commission = with_rewards(commission) + commission_on_staker_rewards;
         distribute(contract_address);
-        // Rounding error leads to a dust amount of 1 transferred to the staker.
-        assert!(coin::balance<AptosCoin>(shareholder_address) == staker_rewards + 1, 0);
-        assert!(coin::balance<AptosCoin>(operator_address) == commission - 1, 1);
+        assert!(coin::balance<AptosCoin>(operator_address) == commission, 1);
+        assert!(coin::balance<AptosCoin>(shareholder_address) == staker_rewards, 0);
     }
 
     #[test(aptos_framework = @0x1, admin = @0x123, shareholder = @0x234, operator = @0x345)]
@@ -1516,37 +1556,32 @@ module aptos_framework::vesting {
         let (_sk, pk, pop) = stake::generate_identity();
         stake::join_validator_set_for_test(&pk, &pop, operator, stake_pool_address, true);
 
-        // Stake pool earns some rewards.
+        // Vest a portion and let the vested stake earn rewards in an epoch.
+        timestamp::update_global_time_for_test_secs(
+            vesting_start_secs(contract_address) + VESTING_PERIOD
+        );
+        vest(contract_address);
+        let vested_amount = fraction(GRANT_AMOUNT, 3, 48);
+        let remaining_grant = GRANT_AMOUNT - vested_amount;
+        stake::assert_stake_pool(stake_pool_address, remaining_grant, 0, 0, vested_amount);
         stake::end_epoch();
+        let rewards = with_rewards(vested_amount) - vested_amount;
+        assert!(rewards > 0, 0);
 
         // Operator requests commission directly with staking_contract first.
-        let accumulated_rewards = get_accumulated_rewards(contract_address);
-        let commission = accumulated_rewards / 10; // 10%.
-        let staker_rewards = accumulated_rewards - commission;
         staking_contract::request_commission(operator, contract_address, operator_address);
+        let commission = coin::balance<AptosCoin>(operator_address);
+        assert!(commission > 0, 0);
+        assert!(coin::balance<AptosCoin>(shareholder_address) == 0, 0);
 
-        // Unlock vesting rewards. This should still pay out the accumulated rewards to shareholders.
+        // Rewards for shareholders should still be distributed to them.
         unlock_rewards(contract_address);
-        stake::assert_stake_pool(stake_pool_address, GRANT_AMOUNT, 0, 0, accumulated_rewards);
-        assert!(remaining_grant(contract_address) == GRANT_AMOUNT, 0);
-
-        // Distribution should pay commission to operator first and remaining amount to shareholders.
-        stake::fast_forward_to_unlock(stake_pool_address);
-        stake::assert_stake_pool(
-            stake_pool_address,
-            with_rewards(GRANT_AMOUNT),
-            with_rewards(accumulated_rewards),
-            0,
-            0
-        );
-        // Operator also earns more commission from the rewards earnt on the withdrawn rewards.
-        let commission_on_staker_rewards = (with_rewards(staker_rewards) - staker_rewards) / 10;
-        staker_rewards = with_rewards(staker_rewards) - commission_on_staker_rewards;
-        commission = with_rewards(commission) + commission_on_staker_rewards;
         distribute(contract_address);
-        // Rounding error leads to a dust amount of 1 transferred to the staker.
-        assert!(coin::balance<AptosCoin>(shareholder_address) == staker_rewards + 1, 0);
-        assert!(coin::balance<AptosCoin>(operator_address) == commission - 1, 1);
+        assert!(coin::balance<AptosCoin>(operator_address) == commission, 0);
+        assert!(
+            coin::balance<AptosCoin>(shareholder_address) == with_rewards(vested_amount) - commission,
+            1
+        );
     }
 
     #[test(aptos_framework = @0x1, admin = @0x123, operator = @0x345)]

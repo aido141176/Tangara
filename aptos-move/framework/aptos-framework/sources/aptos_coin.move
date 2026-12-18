@@ -26,9 +26,15 @@ module aptos_framework::aptos_coin {
     const ESUPPLY_NOT_TRACKED: u64 = 5;
 
     /// Maximum AptosCoin supply: 1 billion APT with 8 decimals.
-    const MAX_APTOS_COIN_SUPPLY: u128 = 100_000_000_000_000_000;
+    const MAX_SUPPLY: u128 = 100_000_000_000_000_000;
     /// Initial balance for core resource transactions in testnets and e2e tests.
     const CORE_RESOURCES_INITIAL_BALANCE: u64 = 100_000_000;
+
+    #[view]
+    /// Returns the hard maximum supply of AptosCoin (1 billion APT with 8 decimals).
+    public fun max_supply(): u128 {
+        MAX_SUPPLY
+    }
 
     struct AptosCoin has key {}
 
@@ -129,28 +135,21 @@ module aptos_framework::aptos_coin {
         coin::mint<AptosCoin>(amount, mint_cap)
     }
 
-    /// Mints stake rewards up to the remaining supply cap without aborting reconfiguration.
+    /// Mints stake rewards as long as the total supply remains within the hard cap.
+    /// Aborts with `EMAX_SUPPLY_EXCEEDED` if minting `amount` would exceed `MAX_SUPPLY`.
     public(friend) fun mint_up_to_cap(
         amount: u64, mint_cap: &MintCapability<AptosCoin>
     ): (Coin<AptosCoin>, u64) {
-        let current_supply = tracked_supply();
-        let remaining_supply =
-            if (current_supply < MAX_APTOS_COIN_SUPPLY) {
-                (MAX_APTOS_COIN_SUPPLY - current_supply) as u64
-            } else {
-                0
-            };
-        let amount_to_mint =
-            if (amount < remaining_supply) { amount } else { remaining_supply };
-        (coin::mint<AptosCoin>(amount_to_mint, mint_cap), amount_to_mint)
+        assert_supply_within_cap(amount);
+        (coin::mint<AptosCoin>(amount, mint_cap), amount)
     }
 
     /// Checks the cap before minting through a paired fungible-asset MintRef.
     public(friend) fun assert_supply_within_cap(amount: u64) {
         let supply = tracked_supply();
         assert!(
-            supply <= MAX_APTOS_COIN_SUPPLY
-                && (amount as u128) <= MAX_APTOS_COIN_SUPPLY - supply,
+            supply <= MAX_SUPPLY
+                && (amount as u128) <= MAX_SUPPLY - supply,
             error::out_of_range(EMAX_SUPPLY_EXCEEDED),
         );
     }

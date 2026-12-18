@@ -35,8 +35,13 @@ module aptos_framework::aptos_coin_tests {
     }
 
     #[test]
+    fun test_aptos_coin_max_supply_view() {
+        assert!(aptos_coin::max_supply() == 100_000_000_000_000_000, 0);
+    }
+
+    #[test]
     fun test_aptos_coin_can_reach_maximum_supply() {
-        let max_supply = 100_000_000_000_000_000;
+        let max_supply = aptos_coin::max_supply() as u64;
         mint_apt_fa_to_primary_fungible_store_for_test(@aptos_framework, max_supply);
         let metadata = object::address_to_object<Metadata>(@aptos_fungible_asset);
         assert!(
@@ -46,9 +51,9 @@ module aptos_framework::aptos_coin_tests {
     }
 
     #[test]
-    #[expected_failure]
+    #[expected_failure(abort_code = 0x20004, location = aptos_framework::aptos_coin)]
     fun test_aptos_coin_cannot_exceed_maximum_supply() {
-        let max_supply = 100_000_000_000_000_000;
+        let max_supply = aptos_coin::max_supply() as u64;
         mint_apt_fa_to_primary_fungible_store_for_test(@aptos_framework, max_supply);
         mint_apt_fa_to_primary_fungible_store_for_test(@aptos_framework, 1);
     }

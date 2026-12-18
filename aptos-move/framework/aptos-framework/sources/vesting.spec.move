@@ -162,6 +162,8 @@ spec aptos_framework::vesting {
     }
 
     /// The active stake minus the remaining grant and the unpaid commission.
+    /// The remaining (unvested) grant is tracked as non-rewardable stake in the stake pool, so it does
+    /// not contribute any additional accumulated rewards.
     spec fun spec_total_accumulated_rewards(vesting_contract_address: address): u64 {
         let vesting_contract = global<VestingContract>(vesting_contract_address);
         let staking_contract = simple_map::spec_get(
@@ -285,6 +287,10 @@ spec aptos_framework::vesting {
         /// [high-level-req-7]
         ensures !not_due ==> post_vc.vesting_schedule.last_vested_period == schedule.last_vested_period + 1;
         ensures post_vc.remaining_grant <= pre.remaining_grant;
+        // Unvested (remaining) grant must not earn staking rewards.
+        ensures !not_due && exists<stake::StakePool>(pre.staking.pool_address) ==>
+            global<stake::StakePool>(pre.staking.pool_address).non_rewardable_stake
+                == post_vc.remaining_grant;
     }
 
     spec vest_many(contract_addresses: vector<address>) {
@@ -317,6 +323,9 @@ spec aptos_framework::vesting {
         let post post_vesting_contract = global<VestingContract>(contract_address);
         ensures post_vesting_contract.state == VESTING_POOL_TERMINATED;
         ensures post_vesting_contract.remaining_grant == 0;
+        // Terminated contracts no longer have unvested locked grant.
+        ensures exists<stake::StakePool>(vesting_contract.staking.pool_address) ==>
+            global<stake::StakePool>(vesting_contract.staking.pool_address).non_rewardable_stake == 0;
     }
 
     spec admin_withdraw(admin: &signer, contract_address: address) {

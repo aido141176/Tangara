@@ -341,6 +341,10 @@ module aptos_framework::block {
         fee_distribution_validator_indices: vector<u64>,
         fee_amounts_octa: vector<u64>
     ) {
+        // All transaction gas fees are burned immediately in the transaction epilogue. The VM still
+        // reports per-validator fee distribution totals for compatibility; `stake::record_fee` stores
+        // them only as informational counters and `update_stake_pool` discards them. No fees are
+        // minted, redistributed, or held in a pool.
         stake::record_fee(vm, fee_distribution_validator_indices, fee_amounts_octa);
     }
 
