@@ -16,7 +16,7 @@ use aptos_config::config::{
     HotStateConfig, RocksdbConfigs, StorageDirPaths, BUFFERED_STATE_TARGET_ITEMS,
     DEFAULT_MAX_NUM_NODES_PER_LRU_CACHE_SHARD, NO_OP_STORAGE_PRUNER_CONFIG,
 };
-use aptos_crypto::ed25519::Ed25519PublicKey;
+use aptos_crypto::{ed25519::Ed25519PublicKey, slh_dsa_sha2_128s};
 use aptos_db::AptosDB;
 use aptos_framework::ReleaseBundle;
 use aptos_storage_interface::DbReaderWriter;
@@ -36,13 +36,32 @@ use aptos_vm::aptos_vm::AptosVMBlockExecutor;
 use aptos_vm_genesis::Validator;
 use std::convert::TryInto;
 
+/// Root key used to authorize genesis accounts.
+#[derive(Debug, Clone)]
+pub enum GenesisRootKey {
+    Ed25519(Ed25519PublicKey),
+    SlhDsaSha2_128s(slh_dsa_sha2_128s::PublicKey),
+}
+
+impl From<Ed25519PublicKey> for GenesisRootKey {
+    fn from(public_key: Ed25519PublicKey) -> Self {
+        Self::Ed25519(public_key)
+    }
+}
+
+impl From<slh_dsa_sha2_128s::PublicKey> for GenesisRootKey {
+    fn from(public_key: slh_dsa_sha2_128s::PublicKey) -> Self {
+        Self::SlhDsaSha2_128s(public_key)
+    }
+}
+
 /// Holder object for all pieces needed to generate a genesis transaction
 #[derive(Clone)]
 pub struct GenesisInfo {
     /// ChainId for identifying the network
     chain_id: ChainId,
     /// Key used for minting tokens
-    root_key: Ed25519PublicKey,
+    root_key: GenesisRootKey,
     /// Set of configurations for validators on the network
     validators: Vec<Validator>,
     /// Released framework packages
@@ -88,11 +107,12 @@ pub struct GenesisInfo {
 impl GenesisInfo {
     pub fn new(
         chain_id: ChainId,
-        root_key: Ed25519PublicKey,
+        root_key: impl Into<GenesisRootKey>,
         configs: Vec<ValidatorConfiguration>,
         framework: ReleaseBundle,
         genesis_config: &GenesisConfiguration,
     ) -> anyhow::Result<GenesisInfo> {
+        let root_key = root_key.into();
         anyhow::ensure!(
             !chain_id.is_mainnet()
                 || genesis_config.keyless_groth16_vk != Groth16VerificationKey::for_testing(),
@@ -146,37 +166,52 @@ impl GenesisInfo {
     }
 
     fn generate_genesis_txn(&self) -> Transaction {
-        aptos_vm_genesis::encode_genesis_transaction(
-            self.root_key.clone(),
-            &self.validators,
-            &self.framework,
-            self.chain_id,
-            &aptos_vm_genesis::GenesisConfiguration {
-                allow_new_validators: self.allow_new_validators,
-                epoch_duration_secs: self.epoch_duration_secs,
-                is_test: true,
-                min_stake: self.min_stake,
-                min_voting_threshold: self.min_voting_threshold,
-                max_stake: self.max_stake,
-                recurring_lockup_duration_secs: self.recurring_lockup_duration_secs,
-                required_proposer_stake: self.required_proposer_stake,
-                rewards_apy_percentage: self.rewards_apy_percentage,
-                voting_duration_secs: self.voting_duration_secs,
-                voting_power_increase_limit: self.voting_power_increase_limit,
-                employee_vesting_start: 1663456089,
-                employee_vesting_period_duration: 5 * 60, // 5 minutes
-                initial_features_override: self.initial_features_override.clone(),
-                randomness_config_override: self.randomness_config_override.clone(),
-                chunky_dkg_config_override: self.chunky_dkg_config_override.clone(),
-                jwk_consensus_config_override: self.jwk_consensus_config_override.clone(),
-                initial_jwks: self.initial_jwks.clone(),
-                keyless_groth16_vk: self.keyless_groth16_vk.clone(),
-                initialize_decryption_at_genesis: self.initialize_decryption_at_genesis,
+        let genesis_config = aptos_vm_genesis::GenesisConfiguration {
+            allow_new_validators: self.allow_new_validators,
+            epoch_duration_secs: self.epoch_duration_secs,
+            is_test: true,
+            min_stake: self.min_stake,
+            min_voting_threshold: self.min_voting_threshold,
+            max_stake: self.max_stake,
+            recurring_lockup_duration_secs: self.recurring_lockup_duration_secs,
+            required_proposer_stake: self.required_proposer_stake,
+            rewards_apy_percentage: self.rewards_apy_percentage,
+            voting_duration_secs: self.voting_duration_secs,
+            voting_power_increase_limit: self.voting_power_increase_limit,
+            employee_vesting_start: 1663456089,
+            employee_vesting_period_duration: 5 * 60, // 5 minutes
+            initial_features_override: self.initial_features_override.clone(),
+            randomness_config_override: self.randomness_config_override.clone(),
+            chunky_dkg_config_override: self.chunky_dkg_config_override.clone(),
+            jwk_consensus_config_override: self.jwk_consensus_config_override.clone(),
+            initial_jwks: self.initial_jwks.clone(),
+            keyless_groth16_vk: self.keyless_groth16_vk.clone(),
+            initialize_decryption_at_genesis: self.initialize_decryption_at_genesis,
+        };
+        match &self.root_key {
+            GenesisRootKey::Ed25519(root_key) => aptos_vm_genesis::encode_genesis_transaction(
+                root_key.clone(),
+                &self.validators,
+                &self.framework,
+                self.chain_id,
+                &genesis_config,
+                &self.consensus_config,
+                &self.execution_config,
+                &self.gas_schedule,
+            ),
+            GenesisRootKey::SlhDsaSha2_128s(root_key) => {
+                aptos_vm_genesis::encode_genesis_transaction_with_slh_dsa_sha2_128s_root_key(
+                    root_key.clone(),
+                    &self.validators,
+                    &self.framework,
+                    self.chain_id,
+                    &genesis_config,
+                    &self.consensus_config,
+                    &self.execution_config,
+                    &self.gas_schedule,
+                )
             },
-            &self.consensus_config,
-            &self.execution_config,
-            &self.gas_schedule,
-        )
+        }
     }
 
     pub fn generate_waypoint(&mut self) -> anyhow::Result<Waypoint> {

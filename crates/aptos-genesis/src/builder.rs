@@ -4,7 +4,7 @@
 use crate::{
     config::ValidatorConfiguration,
     keys::{generate_key_objects, PrivateIdentity, PublicIdentity},
-    GenesisInfo,
+    GenesisInfo, GenesisRootKey,
 };
 use anyhow::ensure;
 use aptos_config::{
@@ -17,11 +17,7 @@ use aptos_config::{
     keys::ConfigKey,
     network_id::NetworkId,
 };
-use aptos_crypto::{
-    bls12381,
-    ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
-    PrivateKey,
-};
+use aptos_crypto::{bls12381, ed25519::Ed25519PrivateKey, slh_dsa_sha2_128s, PrivateKey};
 use aptos_framework::ReleaseBundle;
 use aptos_keygen::KeyGen;
 use aptos_logger::prelude::*;
@@ -515,7 +511,7 @@ impl Builder {
 
     /// Build all of the validators and save their configs
     pub fn build<R>(
-        mut self,
+        self,
         mut rng: R,
     ) -> anyhow::Result<(
         Ed25519PrivateKey,
@@ -526,16 +522,44 @@ impl Builder {
     where
         R: rand::RngCore + rand::CryptoRng,
     {
+        let root_key = KeyGen::from_seed(rng.r#gen()).generate_ed25519_private_key();
+        let root_public_key = root_key.public_key().into();
+        self.build_with_root_key(rng, root_key, root_public_key)
+    }
+
+    /// Build all of the validators using an SLH-DSA-SHA2-128s root key.
+    pub fn build_with_slh_dsa_sha2_128s_root_key<R>(
+        self,
+        mut rng: R,
+    ) -> anyhow::Result<(
+        slh_dsa_sha2_128s::PrivateKey,
+        Transaction,
+        Waypoint,
+        Vec<ValidatorNodeConfig>,
+    )>
+    where
+        R: rand::RngCore + rand::CryptoRng,
+    {
+        let root_key = KeyGen::from_seed(rng.r#gen()).generate_slh_dsa_sha2_128s_private_key();
+        let root_public_key = root_key.public_key().into();
+        self.build_with_root_key(rng, root_key, root_public_key)
+    }
+
+    fn build_with_root_key<R, K>(
+        mut self,
+        mut rng: R,
+        root_key: K,
+        root_public_key: GenesisRootKey,
+    ) -> anyhow::Result<(K, Transaction, Waypoint, Vec<ValidatorNodeConfig>)>
+    where
+        R: rand::RngCore + rand::CryptoRng,
+    {
         // We use this print statement to allow debugging of local deployments
         info!(
             "Building genesis with {:?} validators. Directory of output: {:?}",
             self.num_validators.get(),
             self.config_dir
         );
-
-        // Generate root key
-        let mut keygen = KeyGen::from_seed(rng.r#gen());
-        let root_key = keygen.generate_ed25519_private_key();
 
         // Generate validator configs
         let template = NodeConfig::get_default_validator_config();
@@ -545,7 +569,7 @@ impl Builder {
             .collect::<anyhow::Result<Vec<ValidatorNodeConfig>>>()?;
 
         // Build genesis
-        let (genesis, waypoint) = self.genesis_ceremony(&mut validators, root_key.public_key())?;
+        let (genesis, waypoint) = self.genesis_ceremony(&mut validators, root_public_key)?;
 
         // Save configs for validators so they can run
         for validator in validators.iter_mut() {
@@ -636,7 +660,7 @@ impl Builder {
     fn genesis_ceremony(
         &mut self,
         validators: &mut Vec<ValidatorNodeConfig>,
-        root_key: Ed25519PublicKey,
+        root_key: GenesisRootKey,
     ) -> anyhow::Result<(Transaction, Waypoint)> {
         let mut configs: Vec<ValidatorConfiguration> = Vec::new();
 

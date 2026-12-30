@@ -297,7 +297,7 @@ pub fn fetch_genesis_info(git_options: GitOptions) -> CliTypedResult<GenesisInfo
 
     if layout.root_key.is_none() {
         return Err(CliError::UnexpectedError(
-            "Layout field root_key was not set.  Please provide a hex encoded Ed25519PublicKey."
+            "Layout field root_key was not set.  Please provide a hex encoded SLH-DSA-SHA2-128s PublicKey."
                 .to_string(),
         ));
     }

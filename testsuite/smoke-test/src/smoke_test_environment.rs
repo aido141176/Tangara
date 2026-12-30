@@ -3,7 +3,7 @@
 
 use aptos::test::CliTestFramework;
 use aptos_config::{config::NodeConfig, keys::ConfigKey, utils::get_available_port};
-use aptos_crypto::ed25519::Ed25519PrivateKey;
+use aptos_crypto::{slh_dsa_sha2_128s::PrivateKey as SlhDsaPrivateKey, Uniform};
 use aptos_faucet_core::server::{FunderKeyEnum, RunConfig};
 use aptos_forge::{ActiveNodesGuard, Factory, LocalFactory, LocalSwarm, Node};
 use aptos_framework::ReleaseBundle;
@@ -150,11 +150,11 @@ impl SwarmBuilder {
         let swarm = self.build().await;
         let chain_id = swarm.chain_id();
         let validator = swarm.validators().next().unwrap();
-        let root_key = swarm.root_key();
+        let mint_key = SlhDsaPrivateKey::generate(&mut OsRng);
         let faucet_port = get_available_port();
         let faucet = launch_faucet(
             validator.rest_api_endpoint(),
-            root_key,
+            mint_key,
             chain_id,
             faucet_port,
         );
@@ -198,7 +198,7 @@ async fn test_prevent_starting_nodes_twice() {
 
 pub fn launch_faucet(
     endpoint: reqwest::Url,
-    mint_key: Ed25519PrivateKey,
+    mint_key: SlhDsaPrivateKey,
     chain_id: ChainId,
     port: u16,
 ) -> JoinHandle<anyhow::Result<()>> {

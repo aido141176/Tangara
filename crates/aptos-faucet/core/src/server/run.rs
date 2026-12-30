@@ -11,7 +11,7 @@ use crate::{
     },
     funder::{
         ApiConnectionConfig, AssetConfig, FunderConfig, MintAssetConfig, MintFunderConfig,
-        TransactionSubmissionConfig, DEFAULT_ASSET_NAME,
+        TransactionSubmissionConfig, DEFAULT_ASSET_NAME, DEFAULT_MAX_GAS_AMOUNT,
     },
     middleware::middleware_log,
 };
@@ -20,7 +20,7 @@ use aptos_config::keys::ConfigKey;
 use aptos_faucet_metrics_server::{run_metrics_server, MetricsServerConfig};
 use aptos_logger::info;
 use aptos_sdk::{
-    crypto::ed25519::Ed25519PrivateKey,
+    crypto::slh_dsa_sha2_128s::PrivateKey as SlhDsaPrivateKey,
     types::{
         account_address::AccountAddress, account_config::aptos_test_root_address, chain_id::ChainId,
     },
@@ -240,6 +240,21 @@ impl RunConfig {
             .context("One of the futures that were not meant to end ended unexpectedly")
     }
 
+    /// Override the max gas amount used by the configured funder.
+    pub fn with_max_gas_amount(mut self, max_gas_amount: u64) -> Self {
+        let max_gas_amount = max_gas_amount.max(DEFAULT_MAX_GAS_AMOUNT);
+        match &mut self.funder_config {
+            FunderConfig::MintFunder(config) => {
+                config.transaction_submission_config.max_gas_amount = max_gas_amount;
+            },
+            FunderConfig::TransferFunder(config) => {
+                config.transaction_submission_config.max_gas_amount = max_gas_amount;
+            },
+            FunderConfig::FakeFunder(_) => {},
+        }
+        self
+    }
+
     /// Like `run` but manipulates the server config for a test environment.
     #[cfg(feature = "integration-tests")]
     pub async fn run_test(mut self, port: u16) -> Result<()> {
@@ -283,12 +298,12 @@ impl RunConfig {
                     chain_id.unwrap_or_else(ChainId::test),
                 ),
                 transaction_submission_config: TransactionSubmissionConfig::new(
-                    30,      // gas_unit_price_ttl_secs
-                    None,    // gas_unit_price_override
-                    500_000, // max_gas_amount
-                    30,      // transaction_expiration_secs
-                    35,      // wait_for_outstanding_txns_secs
-                    false,   // wait_for_transactions
+                    30,                     // gas_unit_price_ttl_secs
+                    None,                   // gas_unit_price_override
+                    DEFAULT_MAX_GAS_AMOUNT, // max_gas_amount
+                    30,                     // transaction_expiration_secs
+                    35,                     // wait_for_outstanding_txns_secs
+                    false,                  // wait_for_transactions
                 ),
                 assets: HashMap::from([(
                     DEFAULT_ASSET_NAME.to_string(),
@@ -313,7 +328,7 @@ impl RunConfig {
 // This is just to make it a bit safer to express how you're providing the funder key.
 pub enum FunderKeyEnum {
     KeyFile(PathBuf),
-    Key(ConfigKey<Ed25519PrivateKey>),
+    Key(ConfigKey<SlhDsaPrivateKey>),
 }
 
 #[derive(Clone, Debug, Parser)]
@@ -409,7 +424,7 @@ mod test {
     };
     use anyhow::{bail, Result};
     use aptos_sdk::{
-        crypto::{ed25519::Ed25519PrivateKey, HashValue, PrivateKey, Uniform},
+        crypto::{HashValue, Uniform},
         types::{account_address::AccountAddress, transaction::authenticator::AuthenticationKey},
     };
     use once_cell::sync::OnceCell;
@@ -757,15 +772,20 @@ mod test {
     async fn test_transfer_health() -> Result<()> {
         // Create a local account and store its private key at the path expected by
         // the config for this test.
-        let private_key = Ed25519PrivateKey::generate(&mut StdRng::from_seed(OsRng.r#gen()));
+        let private_key = SlhDsaPrivateKey::generate(&mut StdRng::from_seed(OsRng.r#gen()));
         let serialized_keys = aptos_sdk::bcs::to_bytes(&private_key)?;
         let mut key_file = std::fs::File::create("/tmp/transfer_funder_devnet.key")?;
         key_file.write_all(&serialized_keys)?;
 
         // Create it on chain using the prod devnet faucet. We fund it with
         // exactly the minimum funds set in the config.
-        let account_address =
-            AuthenticationKey::ed25519(&private_key.public_key()).account_address();
+        let public_key = aptos_sdk::crypto::slh_dsa_sha2_128s::PublicKey::from(&private_key);
+        let account_address = AuthenticationKey::any_key(
+            aptos_sdk::types::transaction::authenticator::AnyPublicKey::slh_dsa_sha2_128s(
+                public_key,
+            ),
+        )
+        .account_address();
         unwrap_reqwest_result(
             reqwest::Client::new()
                 .post("https://faucet.devnet.aptoslabs.com/fund")

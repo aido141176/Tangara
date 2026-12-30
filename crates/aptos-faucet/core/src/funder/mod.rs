@@ -7,7 +7,10 @@ mod mint;
 mod transfer;
 
 pub use self::{
-    common::{ApiConnectionConfig, AssetConfig, TransactionSubmissionConfig, DEFAULT_ASSET_NAME},
+    common::{
+        ApiConnectionConfig, AssetConfig, TransactionSubmissionConfig, DEFAULT_ASSET_NAME,
+        DEFAULT_MAX_GAS_AMOUNT,
+    },
     mint::{MintAssetConfig, MintFunderConfig},
 };
 use self::{fake::FakeFunderConfig, transfer::TransferFunderConfig};

@@ -4,7 +4,7 @@
 use aptos_crypto::{
     bls12381,
     ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
-    x25519, CryptoMaterialError, PrivateKey, Uniform,
+    slh_dsa_sha2_128s, x25519, CryptoMaterialError, PrivateKey, Uniform,
 };
 use aptos_types::{account_address::AccountAddress, transaction::authenticator::AuthenticationKey};
 use rand::{
@@ -33,6 +33,11 @@ impl KeyGen {
     /// Generate an Ed25519 private key.
     pub fn generate_ed25519_private_key(&mut self) -> Ed25519PrivateKey {
         Ed25519PrivateKey::generate(&mut self.0)
+    }
+
+    /// Generate an SLH-DSA-SHA2-128s private key.
+    pub fn generate_slh_dsa_sha2_128s_private_key(&mut self) -> slh_dsa_sha2_128s::PrivateKey {
+        slh_dsa_sha2_128s::PrivateKey::generate(&mut self.0)
     }
 
     /// Generate a bls12381 private key.

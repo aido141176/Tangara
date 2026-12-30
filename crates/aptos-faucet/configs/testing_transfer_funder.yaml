@@ -11,7 +11,7 @@ funder_config:
   chain_id: 36
   minimum_funds: 10000000
   amount_to_fund: 2000
-  max_gas_amount: 50000
+  max_gas_amount: 2000000
   assets:
     apt:
       key_file_path: "/tmp/transfer_funder_devnet.key"

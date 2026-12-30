@@ -16,10 +16,7 @@ use crate::{
     },
     CliCommand,
 };
-use aptos_crypto::{
-    ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
-    PrivateKey,
-};
+use aptos_crypto::{slh_dsa_sha2_128s, PrivateKey};
 use aptos_genesis::{
     config::{
         AccountBalanceMap, EmployeePoolConfig, EmployeePoolMap, HostAndPort, Layout,
@@ -170,7 +167,7 @@ async fn create_users(
 
     // First step is setup the local git repo
     let root_private_key = if !is_mainnet {
-        Some(key_gen.generate_ed25519_private_key())
+        Some(key_gen.generate_slh_dsa_sha2_128s_private_key())
     } else {
         None
     };
@@ -221,7 +218,7 @@ async fn generate_genesis(git_options: GitOptions, output_dir: PathBuf, mainnet:
 
 /// Setup a temporary repo location and add all required pieces
 async fn setup_git_dir(
-    root_private_key: Option<&Ed25519PrivateKey>,
+    root_private_key: Option<&slh_dsa_sha2_128s::PrivateKey>,
     users: Vec<String>,
     chain_id: ChainId,
 ) -> GitOptions {
@@ -272,7 +269,7 @@ fn git_options() -> GitOptions {
 /// Create a layout file for the repo
 async fn create_layout_file(
     file: &Path,
-    root_public_key: Option<Ed25519PublicKey>,
+    root_public_key: Option<slh_dsa_sha2_128s::PublicKey>,
     users: Vec<String>,
     chain_id: ChainId,
 ) {

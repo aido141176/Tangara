@@ -4,12 +4,13 @@
 use anyhow::{Context, Result};
 use aptos_faucet_core::funder::{
     ApiConnectionConfig, AssetConfig, FunderTrait, MintAssetConfig, MintFunder,
-    TransactionSubmissionConfig, DEFAULT_ASSET_NAME,
+    TransactionSubmissionConfig, DEFAULT_ASSET_NAME, DEFAULT_MAX_GAS_AMOUNT,
 };
 use aptos_sdk::{
-    crypto::ed25519::Ed25519PublicKey,
+    crypto::slh_dsa_sha2_128s,
     types::{
-        account_address::AccountAddress, transaction::authenticator::AuthenticationKey,
+        account_address::AccountAddress,
+        transaction::authenticator::{AnyPublicKey, AuthenticationKey},
         LocalAccount,
     },
 };
@@ -58,7 +59,7 @@ pub struct FaucetCliArgs {
     pub key_file_path: PathBuf,
 
     /// The maximum amount of gas in OCTA to spend on a single transaction.
-    #[clap(long, default_value_t = 500_000)]
+    #[clap(long, default_value_t = DEFAULT_MAX_GAS_AMOUNT)]
     pub max_gas_amount: u64,
 }
 
@@ -73,7 +74,9 @@ impl FaucetCliArgs {
         // Build the account that the MintFunder will use.
         let faucet_account = LocalAccount::new(
             self.mint_account_address.unwrap_or_else(|| {
-                AuthenticationKey::ed25519(&Ed25519PublicKey::from(&key)).account_address()
+                let public_key = slh_dsa_sha2_128s::PublicKey::from(&key);
+                AuthenticationKey::any_key(AnyPublicKey::slh_dsa_sha2_128s(public_key))
+                    .account_address()
             }),
             key,
             0,

@@ -203,7 +203,7 @@ impl TransactionFactory {
     pub fn new(chain_id: ChainId) -> Self {
         Self {
             // TODO(Gas): double check if this right
-            max_gas_amount: MAX_GAS_AMOUNT,
+            max_gas_amount: 100_000,
             gas_unit_price: GAS_UNIT_PRICE,
             transaction_expiration: TransactionExpiration::Relative {
                 expiration_duration: 30,

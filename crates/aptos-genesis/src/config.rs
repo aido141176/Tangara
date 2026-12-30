@@ -2,7 +2,7 @@
 // Licensed pursuant to the Innovation-Enabling Source Code License, available at https://github.com/aptos-labs/aptos-core/blob/main/LICENSE
 
 use aptos_config::config::HANDSHAKE_VERSION;
-use aptos_crypto::{bls12381, ed25519::Ed25519PublicKey, x25519};
+use aptos_crypto::{bls12381, ed25519::Ed25519PublicKey, slh_dsa_sha2_128s, x25519};
 use aptos_types::{
     account_address::{AccountAddress, AccountAddressWithChecks},
     chain_id::ChainId,
@@ -33,7 +33,7 @@ use std::{
 pub struct Layout {
     /// Root key for the blockchain only for test chains
     #[serde(default)]
-    pub root_key: Option<Ed25519PublicKey>,
+    pub root_key: Option<slh_dsa_sha2_128s::PublicKey>,
     /// List of usernames or identifiers
     pub users: Vec<String>,
     /// ChainId for the target network

@@ -28,7 +28,9 @@ module aptos_framework::aptos_coin {
     /// Maximum AptosCoin supply: 1 billion APT with 8 decimals.
     const MAX_SUPPLY: u128 = 100_000_000_000_000_000;
     /// Initial balance for core resource transactions in testnets and e2e tests.
-    const CORE_RESOURCES_INITIAL_BALANCE: u64 = 100_000_000;
+    /// Sized for SLH-DSA-SHA2-128s transactions, whose authentication and intrinsic
+    /// gas costs are ~1.2 APT each at the default gas unit price of 100.
+    const CORE_RESOURCES_INITIAL_BALANCE: u64 = 100_000_000_000;
 
     #[view]
     /// Returns the hard maximum supply of AptosCoin (1 billion APT with 8 decimals).

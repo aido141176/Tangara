@@ -3,7 +3,10 @@
 
 use super::{health_checker::HealthChecker, traits::ServiceManager, RunLocalnet};
 use anyhow::Result;
-use aptos_faucet_core::server::{FunderKeyEnum, RunConfig};
+use aptos_faucet_core::{
+    funder::DEFAULT_MAX_GAS_AMOUNT,
+    server::{FunderKeyEnum, RunConfig},
+};
 use async_trait::async_trait;
 use clap::Parser;
 use maplit::hashset;
@@ -36,6 +39,10 @@ pub struct FaucetArgs {
     /// Disable the delegation of faucet minting to a dedicated account.
     #[clap(long)]
     pub do_not_delegate: bool,
+
+    /// Maximum amount of gas to spend on a single faucet transaction.
+    #[clap(long, default_value_t = DEFAULT_MAX_GAS_AMOUNT)]
+    pub max_gas_amount: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -60,7 +67,8 @@ impl FaucetManager {
                 FunderKeyEnum::KeyFile(test_dir.join("mint.key")),
                 args.faucet_args.do_not_delegate,
                 None,
-            ),
+            )
+            .with_max_gas_amount(args.faucet_args.max_gas_amount),
             prerequisite_health_checkers,
         })
     }

@@ -11,11 +11,20 @@ use crate::{
     transaction_builder::TransactionBuilder,
     types::{
         account_address::AccountAddress,
-        transaction::{authenticator::AuthenticationKey, RawTransaction, SignedTransaction},
+        transaction::{
+            authenticator::{
+                AccountAuthenticator, AnyPublicKey, AnySignature, AuthenticationKey,
+                SingleKeyAuthenticator,
+            },
+            RawTransaction, RawTransactionWithData, SignedTransaction,
+        },
     },
 };
 use anyhow::{Context, Result};
-use aptos_crypto::{ed25519::Ed25519Signature, secp256r1_ecdsa, HashValue, PrivateKey, SigningKey};
+use aptos_crypto::{
+    ed25519::Ed25519Signature, secp256r1_ecdsa, slh_dsa_sha2_128s, HashValue, PrivateKey,
+    SigningKey,
+};
 use aptos_ledger::AptosLedgerError;
 use aptos_rest_client::{aptos_api_types::MoveStructTag, Client, PepperRequest, ProverRequest};
 pub use aptos_types::*;
@@ -27,7 +36,7 @@ use aptos_types::{
         KeylessSignature, OpenIdSig, Pepper, ZeroKnowledgeSig,
     },
     transaction::{
-        authenticator::{AnyPublicKey, EphemeralPublicKey, EphemeralSignature},
+        authenticator::{EphemeralPublicKey, EphemeralSignature},
         Auth,
     },
 };
@@ -74,10 +83,7 @@ enum LocalAccountAuthenticator {
 impl LocalAccountAuthenticator {
     pub fn sign_transaction(&self, txn: RawTransaction) -> SignedTransaction {
         match self {
-            LocalAccountAuthenticator::PrivateKey(key) => txn
-                .sign(key.private_key(), key.public_key().clone())
-                .expect("Signing a txn can't fail")
-                .into_inner(),
+            LocalAccountAuthenticator::PrivateKey(key) => key.sign_transaction(txn),
             LocalAccountAuthenticator::Keyless(keyless_account) => {
                 let sig = self.build_keyless_signature(txn.clone(), &keyless_account);
                 SignedTransaction::new_keyless(txn, keyless_account.public_key.clone(), sig)
@@ -353,6 +359,17 @@ impl LocalAccount {
         Self::new(address, key, 0)
     }
 
+    /// Generate a new account locally using an SLH-DSA-SHA2-128s key.
+    pub fn generate_slh_dsa_sha2_128s<R>(rng: &mut R) -> Self
+    where
+        R: ::rand::RngCore + ::rand::CryptoRng,
+    {
+        let key = AccountKey::generate_slh_dsa_sha2_128s(rng);
+        let address = key.authentication_key().account_address();
+
+        Self::new(address, key, 0)
+    }
+
     pub fn sign_transaction(&self, txn: RawTransaction) -> SignedTransaction {
         self.auth.sign_transaction(txn)
     }
@@ -384,10 +401,6 @@ impl LocalAccount {
             .iter()
             .map(|signer| signer.address())
             .collect();
-        let secondary_signer_privkeys = secondary_signers
-            .iter()
-            .map(|signer| signer.private_key())
-            .collect();
         let additional_auth_keys = secondary_signers
             .iter()
             .filter_map(|s| {
@@ -397,14 +410,21 @@ impl LocalAccount {
             .collect();
         let raw_txn =
             self.build_raw_transaction(builder.additional_signer_auth_keys(additional_auth_keys));
-        raw_txn
-            .sign_multi_agent(
-                self.private_key(),
-                secondary_signer_addresses,
-                secondary_signer_privkeys,
-            )
-            .expect("Signing multi agent txn failed")
-            .into_inner()
+        let message = RawTransactionWithData::new_multi_agent(
+            raw_txn.clone(),
+            secondary_signer_addresses.clone(),
+        );
+        let sender_authenticator = self.account_authenticator(&message);
+        let secondary_authenticators = secondary_signers
+            .iter()
+            .map(|signer| signer.account_authenticator(&message))
+            .collect();
+        SignedTransaction::new_multi_agent(
+            raw_txn,
+            sender_authenticator,
+            secondary_signer_addresses,
+            secondary_authenticators,
+        )
     }
 
     pub fn sign_fee_payer_with_transaction_builder(
@@ -416,10 +436,6 @@ impl LocalAccount {
         let secondary_signer_addresses: Vec<_> = secondary_signers
             .iter()
             .map(|signer| signer.address())
-            .collect();
-        let secondary_signer_privkeys = secondary_signers
-            .iter()
-            .map(|signer| signer.private_key())
             .collect();
         let mut additional_auth_keys: Vec<_> = secondary_signers
             .iter()
@@ -433,16 +449,35 @@ impl LocalAccount {
         }
         let raw_txn =
             self.build_raw_transaction(builder.additional_signer_auth_keys(additional_auth_keys));
-        raw_txn
-            .sign_fee_payer(
-                self.private_key(),
-                secondary_signer_addresses,
-                secondary_signer_privkeys,
-                fee_payer_signer.address(),
-                fee_payer_signer.private_key(),
-            )
-            .expect("Signing multi agent txn failed")
-            .into_inner()
+        let message = RawTransactionWithData::new_fee_payer(
+            raw_txn.clone(),
+            secondary_signer_addresses.clone(),
+            fee_payer_signer.address(),
+        );
+        let sender_authenticator = self.account_authenticator(&message);
+        let secondary_authenticators = secondary_signers
+            .iter()
+            .map(|signer| signer.account_authenticator(&message))
+            .collect();
+        let fee_payer_authenticator = fee_payer_signer.account_authenticator(&message);
+        SignedTransaction::new_fee_payer(
+            raw_txn,
+            sender_authenticator,
+            secondary_signer_addresses,
+            secondary_authenticators,
+            fee_payer_signer.address(),
+            fee_payer_authenticator,
+        )
+    }
+
+    fn account_authenticator(&self, message: &RawTransactionWithData) -> AccountAuthenticator {
+        match &self.auth {
+            LocalAccountAuthenticator::PrivateKey(key) => key.authenticator(message),
+            LocalAccountAuthenticator::Keyless(_) => todo!(),
+            LocalAccountAuthenticator::FederatedKeyless(_) => todo!(),
+            LocalAccountAuthenticator::Abstraction(..) => todo!(),
+            LocalAccountAuthenticator::DerivableAbstraction(..) => todo!(),
+        }
     }
 
     pub fn sign_aa_transaction_with_transaction_builder(
@@ -527,7 +562,10 @@ impl LocalAccount {
 
     pub fn auth(&self) -> Auth<'_> {
         match &self.auth {
-            LocalAccountAuthenticator::PrivateKey(key) => Auth::Ed25519(key.private_key()),
+            LocalAccountAuthenticator::PrivateKey(key) => match key {
+                AccountKey::Ed25519 { private_key, .. } => Auth::Ed25519(private_key),
+                AccountKey::SlhDsaSha2_128s { private_key, .. } => Auth::SlhDsa(private_key),
+            },
             LocalAccountAuthenticator::Keyless(_) => todo!(),
             LocalAccountAuthenticator::FederatedKeyless(_) => todo!(),
             LocalAccountAuthenticator::Abstraction(aa) => {
@@ -726,10 +764,17 @@ impl HardwareWalletAccount {
 }
 
 #[derive(Debug)]
-pub struct AccountKey {
-    private_key: Ed25519PrivateKey,
-    public_key: Ed25519PublicKey,
-    authentication_key: AuthenticationKey,
+pub enum AccountKey {
+    Ed25519 {
+        private_key: Ed25519PrivateKey,
+        public_key: Ed25519PublicKey,
+        authentication_key: AuthenticationKey,
+    },
+    SlhDsaSha2_128s {
+        private_key: slh_dsa_sha2_128s::PrivateKey,
+        public_key: slh_dsa_sha2_128s::PublicKey,
+        authentication_key: AuthenticationKey,
+    },
 }
 
 impl AccountKey {
@@ -741,11 +786,31 @@ impl AccountKey {
         Self::from_private_key(private_key)
     }
 
+    pub fn generate_slh_dsa_sha2_128s<R>(rng: &mut R) -> Self
+    where
+        R: rand::RngCore + rand::CryptoRng,
+    {
+        let private_key = slh_dsa_sha2_128s::PrivateKey::generate(rng);
+        Self::from_slh_dsa_sha2_128s_private_key(private_key)
+    }
+
     pub fn from_private_key(private_key: Ed25519PrivateKey) -> Self {
         let public_key = Ed25519PublicKey::from(&private_key);
         let authentication_key = AuthenticationKey::ed25519(&public_key);
 
-        Self {
+        Self::Ed25519 {
+            private_key,
+            public_key,
+            authentication_key,
+        }
+    }
+
+    pub fn from_slh_dsa_sha2_128s_private_key(private_key: slh_dsa_sha2_128s::PrivateKey) -> Self {
+        let public_key = slh_dsa_sha2_128s::PublicKey::from(&private_key);
+        let authentication_key =
+            AuthenticationKey::any_key(AnyPublicKey::slh_dsa_sha2_128s(public_key.clone()));
+
+        Self::SlhDsaSha2_128s {
             private_key,
             public_key,
             authentication_key,
@@ -753,21 +818,103 @@ impl AccountKey {
     }
 
     pub fn private_key(&self) -> &Ed25519PrivateKey {
-        &self.private_key
+        match self {
+            AccountKey::Ed25519 { private_key, .. } => private_key,
+            AccountKey::SlhDsaSha2_128s { .. } => {
+                panic!("AccountKey uses SLH-DSA; use slh_dsa_sha2_128s_private_key()")
+            },
+        }
+    }
+
+    pub fn slh_dsa_sha2_128s_private_key(&self) -> Option<&slh_dsa_sha2_128s::PrivateKey> {
+        match self {
+            AccountKey::Ed25519 { .. } => None,
+            AccountKey::SlhDsaSha2_128s { private_key, .. } => Some(private_key),
+        }
     }
 
     pub fn public_key(&self) -> &Ed25519PublicKey {
-        &self.public_key
+        match self {
+            AccountKey::Ed25519 { public_key, .. } => public_key,
+            AccountKey::SlhDsaSha2_128s { .. } => {
+                panic!("AccountKey uses SLH-DSA; use slh_dsa_sha2_128s_public_key()")
+            },
+        }
+    }
+
+    pub fn slh_dsa_sha2_128s_public_key(&self) -> Option<&slh_dsa_sha2_128s::PublicKey> {
+        match self {
+            AccountKey::Ed25519 { .. } => None,
+            AccountKey::SlhDsaSha2_128s { public_key, .. } => Some(public_key),
+        }
     }
 
     pub fn authentication_key(&self) -> AuthenticationKey {
-        self.authentication_key
+        match self {
+            AccountKey::Ed25519 {
+                authentication_key, ..
+            }
+            | AccountKey::SlhDsaSha2_128s {
+                authentication_key, ..
+            } => *authentication_key,
+        }
+    }
+
+    fn authenticator(&self, message: &RawTransactionWithData) -> AccountAuthenticator {
+        match self {
+            AccountKey::Ed25519 {
+                private_key,
+                public_key,
+                ..
+            } => {
+                let signature = private_key.sign(message).expect("Signing a txn can't fail");
+                AccountAuthenticator::ed25519(public_key.clone(), signature)
+            },
+            AccountKey::SlhDsaSha2_128s {
+                private_key,
+                public_key,
+                ..
+            } => {
+                let signature = private_key.sign(message).expect("Signing a txn can't fail");
+                AccountAuthenticator::single_key(SingleKeyAuthenticator::new(
+                    AnyPublicKey::slh_dsa_sha2_128s(public_key.clone()),
+                    AnySignature::slh_dsa_sha2_128s(signature),
+                ))
+            },
+        }
+    }
+
+    fn sign_transaction(&self, txn: RawTransaction) -> SignedTransaction {
+        match self {
+            AccountKey::Ed25519 {
+                private_key,
+                public_key,
+                ..
+            } => txn
+                .sign(private_key, public_key.clone())
+                .expect("Signing a txn can't fail")
+                .into_inner(),
+            AccountKey::SlhDsaSha2_128s {
+                private_key,
+                public_key,
+                ..
+            } => txn
+                .sign_slh_dsa_sha2_128s(private_key, public_key.clone())
+                .expect("Signing a txn can't fail")
+                .into_inner(),
+        }
     }
 }
 
 impl From<Ed25519PrivateKey> for AccountKey {
     fn from(private_key: Ed25519PrivateKey) -> Self {
         Self::from_private_key(private_key)
+    }
+}
+
+impl From<slh_dsa_sha2_128s::PrivateKey> for AccountKey {
+    fn from(private_key: slh_dsa_sha2_128s::PrivateKey) -> Self {
+        Self::from_slh_dsa_sha2_128s_private_key(private_key)
     }
 }
 

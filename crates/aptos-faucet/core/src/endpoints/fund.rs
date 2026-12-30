@@ -15,10 +15,13 @@ use crate::{
 };
 use aptos_logger::info;
 use aptos_sdk::{
-    crypto::{ed25519::Ed25519PublicKey, ValidCryptoMaterialStringExt},
+    crypto::{ed25519::Ed25519PublicKey, slh_dsa_sha2_128s, ValidCryptoMaterialStringExt},
     types::{
         account_address::AccountAddress,
-        transaction::{authenticator::AuthenticationKey, SignedTransaction},
+        transaction::{
+            authenticator::{AnyPublicKey, AuthenticationKey},
+            SignedTransaction,
+        },
     },
 };
 use poem::{http::HeaderMap, web::RealIp};
@@ -66,6 +69,12 @@ impl FundRequest {
             };
         }
         if let Some(pub_key) = self.pub_key.as_ref() {
+            if let Ok(pub_key) = slh_dsa_sha2_128s::PublicKey::from_encoded_string(pub_key) {
+                return Some(
+                    AuthenticationKey::any_key(AnyPublicKey::slh_dsa_sha2_128s(pub_key))
+                        .account_address(),
+                );
+            }
             return match Ed25519PublicKey::from_encoded_string(pub_key) {
                 Ok(pub_key) => Some(AuthenticationKey::ed25519(&pub_key).account_address()),
                 Err(_) => None,
@@ -422,4 +431,45 @@ pub async fn mint(
 /// This returns long hashes with no 0x in front.
 fn get_hashes(txns: &[SignedTransaction]) -> Vec<String> {
     txns.iter().map(|t| t.committed_hash().to_hex()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aptos_sdk::crypto::{
+        ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
+        slh_dsa_sha2_128s, Uniform,
+    };
+    use rand::rngs::OsRng;
+
+    #[test]
+    fn test_receiver_from_pub_key() {
+        let slh_private_key = slh_dsa_sha2_128s::PrivateKey::generate(&mut OsRng);
+        let slh_public_key = slh_dsa_sha2_128s::PublicKey::from(&slh_private_key);
+        let expected_slh_address =
+            AuthenticationKey::any_key(AnyPublicKey::slh_dsa_sha2_128s(slh_public_key.clone()))
+                .account_address();
+
+        for encoded in [
+            slh_public_key.to_aip_80_string().unwrap(),
+            slh_public_key.to_encoded_string().unwrap(),
+        ] {
+            let request = FundRequest {
+                pub_key: Some(encoded),
+                ..Default::default()
+            };
+            assert_eq!(request.receiver(), Some(expected_slh_address));
+        }
+
+        let ed25519_private_key = Ed25519PrivateKey::generate(&mut OsRng);
+        let ed25519_public_key = Ed25519PublicKey::from(&ed25519_private_key);
+        let request = FundRequest {
+            pub_key: Some(ed25519_public_key.to_aip_80_string().unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(
+            request.receiver(),
+            Some(AuthenticationKey::ed25519(&ed25519_public_key).account_address())
+        );
+    }
 }

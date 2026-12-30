@@ -4,7 +4,7 @@
 use super::{
     common::{
         submit_transaction, ApiConnectionConfig, AssetConfig, GasUnitPriceManager,
-        TransactionSubmissionConfig, DEFAULT_ASSET_NAME,
+        TransactionSubmissionConfig, DEFAULT_ASSET_NAME, DEFAULT_MAX_GAS_AMOUNT,
     },
     FunderHealthMessage, FunderTrait,
 };
@@ -15,13 +15,16 @@ use crate::{
 use anyhow::{Context, Result};
 use aptos_logger::info;
 use aptos_sdk::{
-    crypto::{ed25519::Ed25519PrivateKey, PrivateKey},
+    crypto::slh_dsa_sha2_128s,
     rest_client::{AptosBaseUrl, Client},
     transaction_builder::{aptos_stdlib, TransactionFactory},
     types::{
         account_address::AccountAddress,
         chain_id::ChainId,
-        transaction::{authenticator::AuthenticationKey, SignedTransaction, TransactionPayload},
+        transaction::{
+            authenticator::{AnyPublicKey, AuthenticationKey},
+            SignedTransaction, TransactionPayload,
+        },
         LocalAccount,
     },
 };
@@ -140,7 +143,7 @@ impl TransferFunder {
         Self {
             faucet_account,
             transaction_factory: TransactionFactory::new(chain_id)
-                .with_max_gas_amount(max_gas_amount)
+                .with_max_gas_amount(max_gas_amount.max(DEFAULT_MAX_GAS_AMOUNT))
                 .with_transaction_expiration_time(transaction_expiration_secs)
                 .with_use_replay_protection_nonce(true),
             node_url,
@@ -349,10 +352,10 @@ impl FunderTrait for TransferFunder {
     }
 }
 
-fn account_address_from_private_key(private_key: &Ed25519PrivateKey) -> AccountAddress {
-    let public_key = private_key.public_key();
-    let auth_key = AuthenticationKey::ed25519(&public_key);
-    AccountAddress::new(*auth_key.account_address())
+fn account_address_from_private_key(private_key: &slh_dsa_sha2_128s::PrivateKey) -> AccountAddress {
+    let public_key = slh_dsa_sha2_128s::PublicKey::from(private_key);
+    let auth_key = AuthenticationKey::any_key(AnyPublicKey::slh_dsa_sha2_128s(public_key));
+    auth_key.account_address()
 }
 
 // Use newtypes so we don't accidentally mix these up.

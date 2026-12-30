@@ -6,7 +6,7 @@ use anyhow::{anyhow, Context, Result};
 use aptos_config::keys::ConfigKey;
 use aptos_logger::{info, warn};
 use aptos_sdk::{
-    crypto::ed25519::Ed25519PrivateKey,
+    crypto::slh_dsa_sha2_128s::PrivateKey as SlhDsaPrivateKey,
     rest_client::{AptosBaseUrl, Client},
     types::{account_address::AccountAddress, chain_id::ChainId, transaction::SignedTransaction},
 };
@@ -32,6 +32,12 @@ pub const DEFAULT_ASSET_NAME: &str = "apt";
 
 /// Default amount of coins to fund in OCTA.
 pub const DEFAULT_AMOUNT_TO_FUND: u64 = 100_000_000_000;
+
+/// Default maximum gas amount for faucet transactions.
+///
+/// SLH-DSA-SHA2-128s transactions carry a ~8 KB signature, so the max gas
+/// amount must be comfortably above the minimum transaction gas requirement.
+pub const DEFAULT_MAX_GAS_AMOUNT: u64 = 100_000;
 
 /// This defines configuration for any Funder that needs to interact with a real
 /// blockchain API. This includes the MintFunder and the TransferFunder currently.
@@ -128,7 +134,7 @@ impl TransactionSubmissionConfig {
     }
 
     fn default_max_gas_amount() -> u64 {
-        500_000
+        DEFAULT_MAX_GAS_AMOUNT
     }
 
     fn default_transaction_expiration_secs() -> u64 {
@@ -277,14 +283,14 @@ pub struct AssetConfig {
     #[clap(long, default_value = DEFAULT_KEY_FILE_PATH, value_parser)]
     pub key_file_path: PathBuf,
 
-    /// Hex string of an Ed25519PrivateKey for minting / transferring coins.
+    /// Hex string of an SLH-DSA-SHA2-128s PrivateKey for minting / transferring coins.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[clap(long, value_parser = ConfigKey::<Ed25519PrivateKey>::from_encoded_string)]
-    pub key: Option<ConfigKey<Ed25519PrivateKey>>,
+    #[clap(long, value_parser = ConfigKey::<SlhDsaPrivateKey>::from_encoded_string)]
+    pub key: Option<ConfigKey<SlhDsaPrivateKey>>,
 }
 
 impl AssetConfig {
-    pub fn new(key: Option<ConfigKey<Ed25519PrivateKey>>, key_file_path: PathBuf) -> Self {
+    pub fn new(key: Option<ConfigKey<SlhDsaPrivateKey>>, key_file_path: PathBuf) -> Self {
         Self { key, key_file_path }
     }
 
@@ -292,7 +298,7 @@ impl AssetConfig {
         PathBuf::from_str(DEFAULT_KEY_FILE_PATH).unwrap()
     }
 
-    pub fn get_key(&self) -> Result<Ed25519PrivateKey> {
+    pub fn get_key(&self) -> Result<SlhDsaPrivateKey> {
         if let Some(ref key) = self.key {
             return Ok(key.private_key());
         }
@@ -303,18 +309,112 @@ impl AssetConfig {
             )
         })?;
         // decode as bcs first, fall back to a file of hex
-        let result = aptos_sdk::bcs::from_bytes(&key_bytes);
+        let result: Result<SlhDsaPrivateKey, _> = aptos_sdk::bcs::from_bytes(&key_bytes);
         if let Ok(x) = result {
             return Ok(x);
         }
         let keystr = String::from_utf8(key_bytes).map_err(|e| anyhow!(e))?;
-        Ok(ConfigKey::from_encoded_string(keystr.as_str())
-            .with_context(|| {
-                format!(
-                    "{}: key file failed as both bcs and hex",
-                    self.key_file_path.to_string_lossy()
-                )
-            })?
-            .private_key())
+        Ok(
+            ConfigKey::<SlhDsaPrivateKey>::from_encoded_string(keystr.as_str())
+                .with_context(|| {
+                    format!(
+                        "{}: key file failed as both bcs and hex",
+                        self.key_file_path.to_string_lossy()
+                    )
+                })?
+                .private_key(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aptos_sdk::{
+        crypto::{slh_dsa_sha2_128s::PublicKey, Uniform, ValidCryptoMaterialStringExt},
+        types::{
+            chain_id::ChainId,
+            transaction::{
+                authenticator::{
+                    AccountAuthenticator, AnyPublicKey, AnySignature, TransactionAuthenticator,
+                },
+                RawTransaction, Script, TransactionPayload,
+            },
+            LocalAccount,
+        },
+    };
+    use rand::rngs::OsRng;
+
+    #[test]
+    fn test_default_max_gas_amount_covers_slh_dsa_minimum() {
+        assert_eq!(
+            TransactionSubmissionConfig::default_max_gas_amount(),
+            DEFAULT_MAX_GAS_AMOUNT
+        );
+        assert_eq!(DEFAULT_MAX_GAS_AMOUNT, 100_000);
+    }
+
+    #[test]
+    fn test_get_key_slh_dsa_bcs_and_hex() {
+        let key = SlhDsaPrivateKey::generate(&mut OsRng);
+        let expected_bytes = key.to_bytes();
+        let expected_public_key = PublicKey::from(&key).to_bytes();
+
+        let path = std::env::temp_dir().join(format!(
+            "aptos-faucet-slh-key-{}.key",
+            rand::random::<u64>()
+        ));
+
+        // BCS-encoded key file, as written by local testnet genesis.
+        std::fs::write(&path, aptos_sdk::bcs::to_bytes(&key).unwrap()).unwrap();
+        let loaded = AssetConfig::new(None, path.clone())
+            .get_key()
+            .expect("failed to load BCS key");
+        assert_eq!(loaded.to_bytes(), expected_bytes);
+        assert_eq!(PublicKey::from(&loaded).to_bytes(), expected_public_key);
+
+        // Hex-encoded key file fallback.
+        std::fs::write(&path, key.to_encoded_string().unwrap()).unwrap();
+        let loaded = AssetConfig::new(None, path.clone())
+            .get_key()
+            .expect("failed to load hex key");
+        assert_eq!(loaded.to_bytes(), expected_bytes);
+
+        // The loaded key can build a LocalAccount at the SLH-derived address.
+        let auth_key = aptos_sdk::types::transaction::authenticator::AuthenticationKey::any_key(
+            AnyPublicKey::slh_dsa_sha2_128s(PublicKey::from(&loaded)),
+        );
+        let account = LocalAccount::new(auth_key.account_address(), loaded, 0);
+        assert_eq!(account.address(), auth_key.account_address());
+
+        // Signing constructs a SingleKey SLH-DSA authenticator that verifies.
+        let raw_txn = RawTransaction::new(
+            account.address(),
+            0,
+            TransactionPayload::Script(Script::new(vec![], vec![], vec![])),
+            1_000_000,
+            0,
+            0,
+            ChainId::test(),
+        );
+        let signed_txn = account.sign_transaction(raw_txn);
+        match signed_txn.authenticator_ref() {
+            TransactionAuthenticator::SingleSender {
+                sender: AccountAuthenticator::SingleKey { authenticator },
+            } => {
+                assert!(matches!(
+                    authenticator.public_key(),
+                    AnyPublicKey::SlhDsa_Sha2_128s { .. }
+                ));
+                assert!(matches!(
+                    authenticator.signature(),
+                    AnySignature::SlhDsa_Sha2_128s { .. }
+                ));
+            },
+            authenticator => panic!("unexpected authenticator: {:?}", authenticator),
+        }
+        signed_txn.verify_signature().unwrap();
+
+        std::fs::remove_file(path).unwrap();
     }
 }

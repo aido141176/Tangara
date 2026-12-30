@@ -9,7 +9,7 @@ use crate::genesis_context::GenesisStateView;
 use aptos_crypto::{
     bls12381,
     ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
-    HashValue, PrivateKey, Uniform,
+    slh_dsa_sha2_128s, HashValue, PrivateKey, Uniform,
 };
 use aptos_gas_schedule::{
     AptosGasParameters, InitialGasSchedule, ToOnChainGasSchedule, LATEST_GAS_FEATURE_VERSION,
@@ -40,7 +40,10 @@ use aptos_types::{
         APTOS_MAX_KNOWN_VERSION,
     },
     state_store::state_key::StateKey,
-    transaction::{authenticator::AuthenticationKey, ChangeSet, Transaction, WriteSetPayload},
+    transaction::{
+        authenticator::{AnyPublicKey, AuthenticationKey},
+        ChangeSet, Transaction, WriteSetPayload,
+    },
     write_set::{TransactionWrite, WriteOp, WriteSet},
 };
 use aptos_vm::{
@@ -277,8 +280,76 @@ pub fn encode_genesis_transaction(
     )))
 }
 
+pub fn encode_genesis_transaction_with_slh_dsa_sha2_128s_root_key(
+    aptos_root_key: slh_dsa_sha2_128s::PublicKey,
+    validators: &[Validator],
+    framework: &ReleaseBundle,
+    chain_id: ChainId,
+    genesis_config: &GenesisConfiguration,
+    consensus_config: &OnChainConsensusConfig,
+    execution_config: &OnChainExecutionConfig,
+    gas_schedule: &GasScheduleV2,
+) -> Transaction {
+    Transaction::GenesisTransaction(WriteSetPayload::Direct(
+        encode_genesis_change_set_with_slh_dsa_sha2_128s_root_key(
+            &aptos_root_key,
+            validators,
+            framework,
+            chain_id,
+            genesis_config,
+            consensus_config,
+            execution_config,
+            gas_schedule,
+        ),
+    ))
+}
+
 pub fn encode_genesis_change_set(
     core_resources_key: &Ed25519PublicKey,
+    validators: &[Validator],
+    framework: &ReleaseBundle,
+    chain_id: ChainId,
+    genesis_config: &GenesisConfiguration,
+    consensus_config: &OnChainConsensusConfig,
+    execution_config: &OnChainExecutionConfig,
+    gas_schedule: &GasScheduleV2,
+) -> ChangeSet {
+    encode_genesis_change_set_with_core_resources_auth_key(
+        AuthenticationKey::ed25519(core_resources_key),
+        validators,
+        framework,
+        chain_id,
+        genesis_config,
+        consensus_config,
+        execution_config,
+        gas_schedule,
+    )
+}
+
+pub fn encode_genesis_change_set_with_slh_dsa_sha2_128s_root_key(
+    core_resources_key: &slh_dsa_sha2_128s::PublicKey,
+    validators: &[Validator],
+    framework: &ReleaseBundle,
+    chain_id: ChainId,
+    genesis_config: &GenesisConfiguration,
+    consensus_config: &OnChainConsensusConfig,
+    execution_config: &OnChainExecutionConfig,
+    gas_schedule: &GasScheduleV2,
+) -> ChangeSet {
+    encode_genesis_change_set_with_core_resources_auth_key(
+        AuthenticationKey::any_key(AnyPublicKey::slh_dsa_sha2_128s(core_resources_key.clone())),
+        validators,
+        framework,
+        chain_id,
+        genesis_config,
+        consensus_config,
+        execution_config,
+        gas_schedule,
+    )
+}
+
+fn encode_genesis_change_set_with_core_resources_auth_key(
+    core_resources_auth_key: AuthenticationKey,
     validators: &[Validator],
     framework: &ReleaseBundle,
     chain_id: ChainId,
@@ -333,7 +404,7 @@ pub fn encode_genesis_change_set(
             &mut session,
             &module_storage,
             &mut traversal_context,
-            core_resources_key,
+            core_resources_auth_key,
         );
     } else {
         initialize_aptos_coin(&mut session, &module_storage, &mut traversal_context);
@@ -1002,9 +1073,8 @@ fn initialize_core_resources_and_aptos_coin(
     session: &mut SessionExt<impl AptosMoveResolver>,
     module_storage: &impl AptosModuleStorage,
     traversal_context: &mut TraversalContext,
-    core_resources_key: &Ed25519PublicKey,
+    core_resources_auth_key: AuthenticationKey,
 ) {
-    let core_resources_auth_key = AuthenticationKey::ed25519(core_resources_key);
     exec_function(
         session,
         module_storage,

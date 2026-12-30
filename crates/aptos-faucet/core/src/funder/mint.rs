@@ -6,7 +6,7 @@ use crate::endpoints::{AptosTapError, AptosTapErrorCode};
 use anyhow::{Context, Result};
 use aptos_logger::info;
 use aptos_sdk::{
-    crypto::ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
+    crypto::slh_dsa_sha2_128s,
     move_types::{identifier::Identifier, language_storage::ModuleId},
     rest_client::{AptosBaseUrl, Client},
     transaction_builder::{aptos_stdlib, TransactionFactory},
@@ -14,8 +14,8 @@ use aptos_sdk::{
         account_address::AccountAddress,
         chain_id::ChainId,
         transaction::{
-            authenticator::AuthenticationKey, EntryFunction, Script, SignedTransaction,
-            TransactionArgument, TransactionPayload,
+            authenticator::{AnyPublicKey, AuthenticationKey},
+            EntryFunction, Script, SignedTransaction, TransactionArgument, TransactionPayload,
         },
         LocalAccount,
     },
@@ -33,6 +33,7 @@ static MINTER_SCRIPT: &[u8] = include_bytes!(
 use super::common::{
     submit_transaction, ApiConnectionConfig, AssetConfig, GasUnitPriceManager,
     TransactionSubmissionConfig, DEFAULT_AMOUNT_TO_FUND, DEFAULT_ASSET_NAME,
+    DEFAULT_MAX_GAS_AMOUNT,
 };
 
 /// Entry function identifier containing module and function information.
@@ -113,7 +114,7 @@ impl MintAssetConfig {
     }
 
     /// Delegate to the default AssetConfig's get_key method.
-    pub fn get_key(&self) -> Result<Ed25519PrivateKey> {
+    pub fn get_key(&self) -> Result<slh_dsa_sha2_128s::PrivateKey> {
         self.default.get_key()
     }
 
@@ -174,7 +175,9 @@ impl MintFunderConfig {
             // Create the mint account
             let mint_account = LocalAccount::new(
                 asset_config.mint_account_address.unwrap_or_else(|| {
-                    AuthenticationKey::ed25519(&Ed25519PublicKey::from(&key)).account_address()
+                    let public_key = slh_dsa_sha2_128s::PublicKey::from(&key);
+                    AuthenticationKey::any_key(AnyPublicKey::slh_dsa_sha2_128s(public_key))
+                        .account_address()
                 }),
                 key,
                 0,
@@ -267,7 +270,7 @@ impl MintFunder {
             node_additional_headers.as_ref(),
         );
         let transaction_factory = TransactionFactory::new(chain_id)
-            .with_max_gas_amount(txn_config.max_gas_amount)
+            .with_max_gas_amount(txn_config.max_gas_amount.max(DEFAULT_MAX_GAS_AMOUNT))
             .with_transaction_expiration_time(txn_config.transaction_expiration_secs)
             .with_use_replay_protection_nonce(true);
         Self {
@@ -311,7 +314,7 @@ impl MintFunder {
         let client = self.get_api_client();
 
         // Create a new random account, then delegate to it
-        let delegated_account = LocalAccount::generate(&mut rand::rngs::OsRng);
+        let delegated_account = LocalAccount::generate_slh_dsa_sha2_128s(&mut rand::rngs::OsRng);
 
         // Create the account, wait for the response.
         self.process(
@@ -337,7 +340,7 @@ impl MintFunder {
         {
             let faucet_account = self.get_asset_account(asset_name)?.read().await;
             client
-                .submit_and_wait(&faucet_account.sign_with_transaction_builder(
+                .submit_and_wait_bcs(&faucet_account.sign_with_transaction_builder(
                     transaction_factory.payload(aptos_stdlib::aptos_coin_delegate_mint_capability(
                         delegated_account.address(),
                     )),
@@ -348,7 +351,7 @@ impl MintFunder {
 
         // Claim the capability!
         client
-            .submit_and_wait(&delegated_account.sign_with_transaction_builder(
+            .submit_and_wait_bcs(&delegated_account.sign_with_transaction_builder(
                 transaction_factory.payload(aptos_stdlib::aptos_coin_claim_mint_capability()),
             ))
             .await
@@ -629,6 +632,31 @@ mod tests {
             maximum_amount_with_bypass,
             amount_to_fund: None,
         }
+    }
+
+    #[test]
+    fn test_mint_funder_enforces_minimum_max_gas_amount() {
+        let build_funder = |max_gas_amount: u64| {
+            MintFunder::new(
+                Url::parse("http://localhost:8080").unwrap(),
+                None,
+                None,
+                ChainId::test(),
+                TransactionSubmissionConfig::new(30, None, max_gas_amount, 25, 30, true),
+                HashMap::new(),
+                DEFAULT_ASSET_NAME.to_string(),
+                0,
+            )
+        };
+
+        let low = build_funder(2_000);
+        assert_eq!(
+            low.transaction_factory.get_max_gas_amount(),
+            DEFAULT_MAX_GAS_AMOUNT
+        );
+
+        let high = build_funder(5_000_000);
+        assert_eq!(high.transaction_factory.get_max_gas_amount(), 5_000_000);
     }
 
     #[test]

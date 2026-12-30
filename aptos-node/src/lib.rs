@@ -612,7 +612,8 @@ where
             };
         })))
         .with_randomize_first_validator_ports(random_ports);
-    let (root_key, _genesis, genesis_waypoint, mut validators) = builder.build(rng)?;
+    let (root_key, _genesis, genesis_waypoint, mut validators) =
+        builder.build_with_slh_dsa_sha2_128s_root_key(rng)?;
 
     // Write the mint key to disk
     let serialized_keys = bcs::to_bytes(&root_key)?;

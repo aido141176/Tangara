@@ -123,7 +123,9 @@ pub struct TransferOptions<'a> {
 impl Default for TransferOptions<'_> {
     fn default() -> Self {
         Self {
-            max_gas_amount: 5_000,
+            // SLH-DSA-SHA2-128s transactions require > 1,000,000 gas units due to
+            // the verification surcharge and ~8 KB signature intrinsic cost.
+            max_gas_amount: 2_000_000,
             gas_unit_price: 100,
             timeout_secs: 10,
             coin_type: "0x1::aptos_coin::AptosCoin",

@@ -106,6 +106,7 @@ pub type AtomicVersion = AtomicU64;
 #[derive(Clone)]
 pub enum Auth<'a> {
     Ed25519(&'a Ed25519PrivateKey),
+    SlhDsa(&'a slh_dsa_sha2_128s::PrivateKey),
     Abstraction(FunctionInfo, Arc<dyn Fn(&[u8]) -> Vec<u8>>),
     DerivableAbstraction {
         function_info: FunctionInfo,
@@ -734,6 +735,14 @@ fn gen_auth(
         Auth::Ed25519(private_key) => {
             let sender_signature = private_key.sign(user_signed_message)?;
             AccountAuthenticator::ed25519(Ed25519PublicKey::from(private_key), sender_signature)
+        },
+        Auth::SlhDsa(private_key) => {
+            let sender_signature = private_key.sign(user_signed_message)?;
+            let public_key = slh_dsa_sha2_128s::PublicKey::from(private_key);
+            AccountAuthenticator::single_key(SingleKeyAuthenticator::new(
+                AnyPublicKey::slh_dsa_sha2_128s(public_key),
+                AnySignature::slh_dsa_sha2_128s(sender_signature),
+            ))
         },
         Auth::Abstraction(function_info, sign_function) => {
             let digest = AASigningData::signing_message_digest(
