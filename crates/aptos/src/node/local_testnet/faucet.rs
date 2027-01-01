@@ -68,7 +68,11 @@ impl FaucetManager {
                 args.faucet_args.do_not_delegate,
                 None,
             )
-            .with_max_gas_amount(args.faucet_args.max_gas_amount),
+            .with_max_gas_amount(
+                args.faucet_args
+                    .max_gas_amount
+                    .max(DEFAULT_MAX_GAS_AMOUNT),
+            ),
             prerequisite_health_checkers,
         })
     }
