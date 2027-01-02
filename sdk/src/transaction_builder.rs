@@ -203,7 +203,7 @@ impl TransactionFactory {
     pub fn new(chain_id: ChainId) -> Self {
         Self {
             // TODO(Gas): double check if this right
-            max_gas_amount: 100_000,
+            max_gas_amount: 2_000_000,
             gas_unit_price: GAS_UNIT_PRICE,
             transaction_expiration: TransactionExpiration::Relative {
                 expiration_duration: 30,
@@ -581,6 +581,14 @@ mod tests {
             ReplayProtector::Nonce(_)
         ));
         assert!(raw_txn.payload_ref().replay_protection_nonce().is_some());
+    }
+
+    #[test]
+    fn test_transaction_factory_default_gas_limits_for_slh_dsa() {
+        let factory = TransactionFactory::new(ChainId::test());
+
+        assert_eq!(factory.get_max_gas_amount(), 2_000_000);
+        assert_eq!(factory.get_gas_unit_price(), GAS_UNIT_PRICE);
     }
 
     #[test]

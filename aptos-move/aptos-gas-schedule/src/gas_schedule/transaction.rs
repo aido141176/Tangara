@@ -38,7 +38,7 @@ crate::gas_schedule::macros::define_gas_parameters!(
         [
             large_transaction_cutoff: NumBytes,
             "large_transaction_cutoff",
-            600
+            16_384
         ],
         // The units of gas that to be charged per byte over the `large_transaction_cutoff` in addition to
         // `min_transaction_gas_units` for transactions whose size exceeds `large_transaction_cutoff`.

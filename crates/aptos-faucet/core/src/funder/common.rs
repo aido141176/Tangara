@@ -37,7 +37,7 @@ pub const DEFAULT_AMOUNT_TO_FUND: u64 = 100_000_000_000;
 ///
 /// SLH-DSA-SHA2-128s transactions carry a ~8 KB signature, so the max gas
 /// amount must be comfortably above the minimum transaction gas requirement.
-pub const DEFAULT_MAX_GAS_AMOUNT: u64 = 100_000;
+pub const DEFAULT_MAX_GAS_AMOUNT: u64 = 2_000_000;
 
 /// This defines configuration for any Funder that needs to interact with a real
 /// blockchain API. This includes the MintFunder and the TransferFunder currently.
@@ -351,7 +351,7 @@ mod tests {
             TransactionSubmissionConfig::default_max_gas_amount(),
             DEFAULT_MAX_GAS_AMOUNT
         );
-        assert_eq!(DEFAULT_MAX_GAS_AMOUNT, 100_000);
+        assert_eq!(DEFAULT_MAX_GAS_AMOUNT, 2_000_000);
     }
 
     #[test]

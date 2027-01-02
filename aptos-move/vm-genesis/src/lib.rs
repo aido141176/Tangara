@@ -150,6 +150,23 @@ pub fn default_gas_schedule() -> GasScheduleV2 {
     }
 }
 
+#[cfg(test)]
+mod genesis_gas_schedule_tests {
+    use super::default_gas_schedule;
+
+    #[test]
+    fn default_schedule_uses_large_transaction_cutoff_at_genesis() {
+        let gas_schedule = default_gas_schedule();
+        let cutoff = gas_schedule
+            .entries
+            .iter()
+            .find(|(key, _)| key == "txn.large_transaction_cutoff")
+            .map(|(_, value)| *value);
+
+        assert_eq!(cutoff, Some(16_384));
+    }
+}
+
 pub fn encode_aptos_mainnet_genesis_transaction(
     accounts: &[AccountBalance],
     employees: &[EmployeePool],
